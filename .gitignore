@@ -1,0 +1,11 @@
+core/target/
+macos/.build/
+.DS_Store
+imports/
+MIGRATION_REPORT.md
+TEST_REPORT.md
+PERFORMANCE_TEST_REPORT.md
+macos/build/
+# Notability exports: private lectures and recordings, never committed.
+nota/
+macos/dist/

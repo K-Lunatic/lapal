@@ -1,0 +1,46 @@
+name: Build Twill for macOS
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  twill:
+    name: twill-macos (${{ matrix.arch }})
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test Rust notes core
+        shell: bash
+        run: cargo test --release --locked --manifest-path core/Cargo.toml
+      - name: Build and package Mac app
+        shell: bash
+        run: |
+          bash macos/build-app.sh
+          bundle="macos/build/Twill.app"
+          core="$bundle/Contents/Resources/peer-notes-core"
+          test "$(lipo -archs "$bundle/Contents/MacOS/PeerNotesMac")" = "${{ matrix.arch }}"
+          test "$(lipo -archs "$core")" = "${{ matrix.arch }}"
+          archive="Twill-macOS-${{ matrix.arch }}.zip"
+          ditto -c -k --keepParent "$bundle" "$archive"
+          smoke_dir="$(mktemp -d)"
+          ditto -x -k "$archive" "$smoke_dir"
+          extracted="$smoke_dir/Twill.app"
+          test -x "$extracted/Contents/MacOS/PeerNotesMac"
+          codesign --verify --deep --strict "$extracted"
+          extracted_core="$extracted/Contents/Resources/peer-notes-core"
+          "$extracted_core" "$smoke_dir/data" note-new "Bundle smoke test"
+          "$extracted_core" "$smoke_dir/data" note-list | grep -F "Bundle smoke test"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Twill-macOS-${{ matrix.arch }}
+          path: Twill-macOS-${{ matrix.arch }}.zip
+          if-no-files-found: error

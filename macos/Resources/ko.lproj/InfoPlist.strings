@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "강의 녹음을 이 기기에 저장하기 위해 마이크를 사용합니다.";
+"NSLocalNetworkUsageDescription" = "가까운 기기와 직접 노트를 전송하기 위해 로컬 네트워크를 사용합니다.";
