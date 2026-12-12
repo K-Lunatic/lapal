@@ -1,16 +1,16 @@
 use anyhow::{bail, Result};
-use peer_notes_core::notes::NoteStore;
-use peer_notes_core::{discover, init, offer, pair, peers, send, serve_named};
+use lapal_core::notes::NoteStore;
+use lapal_core::{discover, init, offer, pair, peers, send, serve_named};
 use std::{env, fs, net::SocketAddr, path::PathBuf};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
-        bail!("usage: peer-notes-core <data-dir> mcp|init|offer|pair|peers|discover|serve|send|note-new|note-rename|note-list|note-append|note-ink-new|note-ink-save|note-pages|note-read|note-copy|note-page-delete|note-page-mark|note-page-created|note-backup|block-append|block-list|block-read|block-update|block-dump|block-sync|note-manifest ...");
+        bail!("usage: lapal-core <data-dir> mcp|init|offer|pair|peers|discover|serve|send|note-new|note-rename|note-list|note-append|note-ink-new|note-ink-save|note-pages|note-read|note-copy|note-page-delete|note-page-mark|note-page-created|note-backup|block-append|block-list|block-read|block-update|block-dump|block-sync|note-manifest ...");
     }
     let dir = PathBuf::from(&args[1]);
-    let _ = peer_notes_core::mcp::turtleneck::CACHE_DIR.set(dir.clone());
+    let _ = lapal_core::mcp::turtleneck::CACHE_DIR.set(dir.clone());
     // Turtleneck may run from inside the signed app bundle: Python must not write __pycache__ there.
     env::set_var("PYTHONDONTWRITEBYTECODE", "1");
     match args[2].as_str() {
@@ -29,7 +29,7 @@ async fn main() -> Result<()> {
                 .windows(2)
                 .find(|pair| pair[0] == "--alias")
                 .map(|pair| pair[1].as_str())
-                .unwrap_or("Twill");
+                .unwrap_or("Lapal");
             serve_named(&dir, bind, !args.iter().any(|x| x == "--no-mdns"), alias).await?;
         }
         "send" if args.len() >= 5 => {
@@ -45,9 +45,9 @@ async fn main() -> Result<()> {
         }
         "study-prep" if args.len() == 4 => {
             let input = serde_json::from_reader(std::io::stdin().lock())?;
-            println!("{}", peer_notes_core::mcp::turtleneck::prep::step(&dir, args[3].parse()?, &input)?);
+            println!("{}", lapal_core::mcp::turtleneck::prep::step(&dir, args[3].parse()?, &input)?);
         }
-        "mcp" => peer_notes_core::mcp::run(&dir)?,
+        "mcp" => lapal_core::mcp::run(&dir)?,
         "note-new" if args.len() == 4 || args.len() == 5 => {
             let parent = args.get(4).map(|value| value.parse()).transpose()?;
             println!(
@@ -159,7 +159,7 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&NoteStore::open(&dir.join("notes"))?.dump_blocks(args[3].parse()?)?)?);
         }
         "block-sync" if args.len() == 5 => {
-            let blocks: Vec<peer_notes_core::notes::BlockWrite> = serde_json::from_slice(&fs::read(PathBuf::from(&args[4]))?)?;
+            let blocks: Vec<lapal_core::notes::BlockWrite> = serde_json::from_slice(&fs::read(PathBuf::from(&args[4]))?)?;
             let ids = NoteStore::open(&dir.join("notes"))?.sync_blocks(args[3].parse()?, &blocks)?;
             println!("{}", serde_json::to_string(&ids)?);
         }
@@ -196,97 +196,97 @@ async fn main() -> Result<()> {
         "route-message" if args.len() == 3 => {
             let mut text = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
-            println!("{}", peer_notes_core::guard::route(&text));
+            println!("{}", lapal_core::guard::route(&text));
         }
         "guard-tool" if args.len() == 3 => {
             let mut text = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
-            println!("{}", serde_json::json!({"blocked": peer_notes_core::guard::guard_tool(&text)}));
+            println!("{}", serde_json::json!({"blocked": lapal_core::guard::guard_tool(&text)}));
         }
         "turtleneck-assignments" if args.len() == 3 => {
-            println!("{}", serde_json::json!({"assignments": peer_notes_core::mcp::turtleneck::assignments()?}));
+            println!("{}", serde_json::json!({"assignments": lapal_core::mcp::turtleneck::assignments()?}));
         }
         "concepts" if args.len() == 4 => {
             let store = NoteStore::open(&dir.join("notes"))?;
-            println!("{}", peer_notes_core::mcp::concepts::overview(&dir, &store, args[3].parse()?)?);
+            println!("{}", lapal_core::mcp::concepts::overview(&dir, &store, args[3].parse()?)?);
         }
         "concept-level" if args.len() == 6 => {
-            println!("{}", peer_notes_core::mcp::concepts::set_level(&dir, args[3].parse()?, &args[4], &args[5])?);
+            println!("{}", lapal_core::mcp::concepts::set_level(&dir, args[3].parse()?, &args[4], &args[5])?);
         }
         "repository-list" if args.len() == 3 => {
             let store = NoteStore::open(&dir.join("notes"))?;
-            println!("{}", peer_notes_core::mcp::repository::list(&dir, &store)?);
+            println!("{}", lapal_core::mcp::repository::list(&dir, &store)?);
         }
         // repository-set <note> on <course id> <course name> | repository-set <note> off
         "repository-set" if args.len() == 5 && args[4] == "off" || args.len() == 7 && args[4] == "on" => {
             let store = NoteStore::open(&dir.join("notes"))?;
             let on = args[4] == "on";
             let (course, name) = if on { (args[5].as_str(), args[6].as_str()) } else { ("", "") };
-            println!("{}", peer_notes_core::mcp::repository::set(&dir, &store, args[3].parse()?, on, course, name)?);
+            println!("{}", lapal_core::mcp::repository::set(&dir, &store, args[3].parse()?, on, course, name)?);
         }
         "turtleneck-sync" if args.len() == 3 || args.len() == 4 => {
             let force = args.get(3).is_some_and(|a| a == "--force");
-            println!("{}", serde_json::json!({"report": peer_notes_core::mcp::turtleneck::sync(force)?}));
+            println!("{}", serde_json::json!({"report": lapal_core::mcp::turtleneck::sync(force)?}));
         }
         "turtleneck-connect" if args.len() == 3 => {
-            peer_notes_core::mcp::turtleneck::connect()?;
+            lapal_core::mcp::turtleneck::connect()?;
             println!("{}", serde_json::json!({"started": true}));
         }
-        "turtleneck-feed" if args.len() == 3 => println!("{}", peer_notes_core::mcp::turtleneck::feed()?),
-        "turtleneck-lecture-audio" if args.len() == 4 => println!("{}", peer_notes_core::mcp::turtleneck::lecture_audio(&args[3])?),
+        "turtleneck-feed" if args.len() == 3 => println!("{}", lapal_core::mcp::turtleneck::feed()?),
+        "turtleneck-lecture-audio" if args.len() == 4 => println!("{}", lapal_core::mcp::turtleneck::lecture_audio(&args[3])?),
         "turtleneck-courses" if args.len() == 3 => {
-            println!("{}", serde_json::json!({"courses": peer_notes_core::mcp::turtleneck::courses()?}));
+            println!("{}", serde_json::json!({"courses": lapal_core::mcp::turtleneck::courses()?}));
         }
-        "calendar-list" if args.len() == 3 => println!("{}", peer_notes_core::mcp::calendar::list(&dir)?),
+        "calendar-list" if args.len() == 3 => println!("{}", lapal_core::mcp::calendar::list(&dir)?),
         "calendar-add" if args.len() == 6 || args.len() == 7 => {
             // title date(or first..last) time(or "") [detail]
             let (date, end) = args[4].split_once("..").map_or((args[4].as_str(), None), |(a, b)| (a, Some(b)));
             let time = Some(args[5].as_str());
             let detail = args.get(6).map(String::as_str).unwrap_or("");
-            println!("{}", peer_notes_core::mcp::calendar::add(&dir, &args[3], date, end, time, detail, "user")?);
+            println!("{}", lapal_core::mcp::calendar::add(&dir, &args[3], date, end, time, detail, "user")?);
         }
-        "calendar-remove" if args.len() == 4 => println!("{}", peer_notes_core::mcp::calendar::remove(&dir, &args[3])?),
+        "calendar-remove" if args.len() == 4 => println!("{}", lapal_core::mcp::calendar::remove(&dir, &args[3])?),
         "calendar-mark" if args.len() == 5 || args.len() == 6 => {
             let reason = args.get(5).map(String::as_str).unwrap_or("");
-            println!("{}", peer_notes_core::mcp::calendar::mark(&dir, &args[3], args[4] == "handled", reason)?);
+            println!("{}", lapal_core::mcp::calendar::mark(&dir, &args[3], args[4] == "handled", reason)?);
         }
         "turtleneck-check-assignments" if args.len() == 3 => {
-            println!("{}", serde_json::json!({"report": peer_notes_core::mcp::turtleneck::check_assignments()?}));
+            println!("{}", serde_json::json!({"report": lapal_core::mcp::turtleneck::check_assignments()?}));
         }
         "turtleneck-status" if args.len() == 3 => {
-            println!("{}", peer_notes_core::mcp::turtleneck::status());
+            println!("{}", lapal_core::mcp::turtleneck::status());
         }
         "turtleneck-update" if args.len() == 4 && (args[3] == "check" || args[3] == "apply") => {
-            println!("{}", peer_notes_core::mcp::turtleneck::update(args[3] == "apply")?);
+            println!("{}", lapal_core::mcp::turtleneck::update(args[3] == "apply")?);
         }
         "turtleneck-materials" if args.len() == 3 => {
-            println!("{}", serde_json::json!({"materials": peer_notes_core::mcp::turtleneck::materials()?}));
+            println!("{}", serde_json::json!({"materials": lapal_core::mcp::turtleneck::materials()?}));
         }
         "turtleneck-approved-file" if args.len() == 4 => {
             let input = serde_json::from_reader(std::io::stdin().lock())?;
-            println!("{}", peer_notes_core::mcp::turtleneck::permission::download(&args[3], input)?);
+            println!("{}", lapal_core::mcp::turtleneck::permission::download(&args[3], input)?);
         }
         "turtleneck-fetch" if args.len() == 4 => {
-            let (path, title) = peer_notes_core::mcp::turtleneck::fetch(&args[3])?;
+            let (path, title) = lapal_core::mcp::turtleneck::fetch(&args[3])?;
             println!("{}", serde_json::json!({"path": path, "title": title}));
         }
         "turtleneck-exams" if args.len() == 4 => {
-            use peer_notes_core::mcp::turtleneck;
+            use lapal_core::mcp::turtleneck;
             let exams = if args[3] == "all" { turtleneck::all_exams()? } else { turtleneck::exams(args[3].parse()?)? };
             let launcher = turtleneck::launcher().unwrap_or(serde_json::Value::Null);
             println!("{}", serde_json::json!({"exams": exams, "launcher": launcher}));
         }
-        "turtleneck-exam-mistakes" if args.len() == 4 => println!("{}", peer_notes_core::mcp::turtleneck::exam_mistakes(&args[3])?),
+        "turtleneck-exam-mistakes" if args.len() == 4 => println!("{}", lapal_core::mcp::turtleneck::exam_mistakes(&args[3])?),
         "turtleneck-delete-exam" if args.len() == 4 => {
-            peer_notes_core::mcp::turtleneck::delete_exam(&dir, &args[3])?;
+            lapal_core::mcp::turtleneck::delete_exam(&dir, &args[3])?;
             println!("{{}}");
         }
         "turtleneck-restore-exam" if args.len() == 4 => {
-            peer_notes_core::mcp::turtleneck::restore_exam(&dir, &args[3])?;
+            lapal_core::mcp::turtleneck::restore_exam(&dir, &args[3])?;
             println!("{{}}");
         }
         "turtleneck-deleted-exams" if args.len() == 3 => {
-            println!("{}", serde_json::json!({"exams": peer_notes_core::mcp::turtleneck::deleted_exams(&dir)?}));
+            println!("{}", serde_json::json!({"exams": lapal_core::mcp::turtleneck::deleted_exams(&dir)?}));
         }
         "note-manifest" if args.len() == 3 => {
             println!(

@@ -14,7 +14,7 @@ import SwiftUI
         var paused: Bool?
         var part, total: Int?
     }
-    private let storage = "studyPreflight.v1." + peerNotesDirectory
+    private let storage = "studyPreflight.v1." + lapalDirectory
     @Published private(set) var jobs: [Int64: Job] = [:] {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(jobs), forKey: storage) }
     }

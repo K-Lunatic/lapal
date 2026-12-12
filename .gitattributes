@@ -1,0 +1,2 @@
+# Strategy documents stay out of public releases (git archive in macos/release/publish.sh).
+docs/strategy export-ignore

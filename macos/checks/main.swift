@@ -2,7 +2,7 @@
 import Foundation
 
 // Blocks.swift finds media under the data folder; the checks never touch real files.
-let peerNotesDirectory = NSTemporaryDirectory()
+let lapalDirectory = NSTemporaryDirectory()
 
 var blocks = [Block(text: "## Title")]
 _ = applyEdit(to: &blocks, at: 0)

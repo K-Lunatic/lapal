@@ -1,6 +1,6 @@
 # Contributors
 
-Twill is maintained by K-Lunatic.
+Lapal is maintained by K-Lunatic.
 
 - K-Lunatic
 

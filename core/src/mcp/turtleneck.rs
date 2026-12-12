@@ -1,6 +1,7 @@
 //! Turtleneck's exams, on its own paths: a note goes into Turtleneck's source library, and its exams are made, sat and
 //! graded by Turtleneck's runner in its study-sessions.db. Each note studies in its own Turtleneck conversation,
-//! `peer-notes-note-<id>`, which is how the app finds a note's exams.
+//! `peer-notes-note-<id>`, which is how the app finds a note's exams. (A stored key from before the Lapal name: it
+//! lives in Turtleneck's database, so renaming it would detach every existing exam from its note.)
 
 pub mod prep;
 mod scope;
@@ -22,7 +23,7 @@ pub(crate) fn tools() -> Vec<Value> {
     vec![
         json!({"name": "import_to_turtleneck", "description": "Puts a note (typed text, page text, handwriting text, timed recording transcripts) into Turtleneck's source library, through Turtleneck's runner. Only with the user's consent to store and study it. For a repository's exam, give the repository as note_id and the notes in the exam's scope as note_ids: they become one document, studied in the repository's conversation (so its exams show on the repository), with the repository's course. Returns the documentId and the conversation; then make an exam with turtleneck_study on the same note_id. For the full prepared repository pass all active descendant ids. Reuse analysis by default (no rebuildAnalysis).",
             "inputSchema": {"type": "object", "properties": {"note_id": id, "note_ids": {"type": "array", "items": id, "description": "Repository exams: the notes inside it to cover"}, "consent": {"type": "boolean", "description": "True only when the user agreed to store this note in Turtleneck and study from it"}, "course_id": {"type": "string", "description": "A Turtleneck course ID verified in this profile, or omit"}}, "required": ["note_id", "consent"]}}),
-        json!({"name": "turtleneck_study", "description": "Sends one Turtleneck study event (its study contract: request, extract_batch, generate, accept, grade_batch, status, shuffle_exam…) in the note's own Turtleneck conversation. Start with {\"action\":\"request\",\"selection\":{\"sourceDocumentId\":\"<from import_to_turtleneck>\"},\"settings\":{\"mode\":\"quiz\",\"count\":20}} and follow what it returns (hostOnly is for you, never shown to the user). The student sits the exam from the note's 시험 menu in Twill.",
+        json!({"name": "turtleneck_study", "description": "Sends one Turtleneck study event (its study contract: request, extract_batch, generate, accept, grade_batch, status, shuffle_exam…) in the note's own Turtleneck conversation. Start with {\"action\":\"request\",\"selection\":{\"sourceDocumentId\":\"<from import_to_turtleneck>\"},\"settings\":{\"mode\":\"quiz\",\"count\":20}} and follow what it returns (hostOnly is for you, never shown to the user). The student sits the exam from the note's 시험 menu in Lapal.",
             "inputSchema": {"type": "object", "properties": {"note_id": id, "event": {"type": "object"}}, "required": ["note_id", "event"]}}),
         json!({"name": "list_note_exams", "description": "Lists Turtleneck exams made from a note: title, questions, status and score.",
             "inputSchema": {"type": "object", "properties": {"note_id": id}, "required": ["note_id"]}}),
@@ -132,18 +133,18 @@ pub(crate) fn call(dir: &Path, store: &mut NoteStore, name: &str, args: &Value) 
             let mut result = run_study(&chat, event)?;
             if let Some(exam) = result["examId"].as_str().filter(|_| action == "assemble") {
                 ask_app_to_open(dir, exam);
-                result["peerNotes"] = json!("Twill opens this exam in its exam window by itself; tell the student it is open, or that it is under the note's 시험 menu if the app is closed.");
+                result["lapal"] = json!("Lapal opens this exam in its exam window by itself; tell the student it is open, or that it is under the note's 시험 menu if the app is closed.");
             }
             if let Some(host) = result.get_mut("hostOnly").and_then(Value::as_object_mut) {
                 if let Some(questions) = host.get("reviewQuestions").and_then(Value::as_array) {
                     let issues = exam_quality::review(questions);
                     if !issues.is_empty() {
-                        host.insert("peerNotesExcluded".into(), json!({"issues":issues,
+                        host.insert("lapalExcluded".into(), json!({"issues":issues,
                             "instruction":"Skip flagged questionIds in the proposed plan. Review alternatives from the catalog. Do not pad a short exam."}));
                     }
                 }
                 if matches!(action, "request" | "select" | "generate" | "extract" | "extract_batch" | "catalog" | "status") {
-                    host.insert("peerNotesExamQuality".into(), json!(exam_quality::GUIDANCE));
+                    host.insert("lapalExamQuality".into(), json!(exam_quality::GUIDANCE));
                 }
             }
             Ok(result)
@@ -295,7 +296,7 @@ pub fn exam_mistakes(exam: &str) -> Result<Value> {
     Ok(json!({"examId": exam, "title": title, "noteId": note_of(&chat), "answered": state["history"].as_array().map_or(0, Vec::len), "mistakes": mistakes}))
 }
 
-/// Turtleneck has no way to delete an exam, so its rows go to Twill's own `deleted-exams` folder (restorable)
+/// Turtleneck has no way to delete an exam, so its rows go to Lapal's own `deleted-exams` folder (restorable)
 /// and leave Turtleneck's database in one transaction.
 pub fn delete_exam(dir: &Path, exam: &str) -> Result<()> {
     let mut db = Connection::open(data_dir().join("study-sessions.db"))?;
@@ -326,7 +327,7 @@ pub fn delete_exam(dir: &Path, exam: &str) -> Result<()> {
     Ok(())
 }
 
-/// Exams deleted from Twill, newest first.
+/// Exams deleted from Lapal, newest first.
 pub fn deleted_exams(dir: &Path) -> Result<Vec<Value>> {
     let mut found: Vec<Value> = fs::read_dir(dir.join("deleted-exams")).into_iter().flatten().flatten()
         .filter_map(|e| serde_json::from_slice::<Value>(&fs::read(e.path()).ok()?).ok())
@@ -357,10 +358,10 @@ pub fn restore_exam(dir: &Path, exam: &str) -> Result<()> {
     Ok(())
 }
 
-/// The contract with Turtleneck: everything Twill calls in it. Twill always runs the newest Turtleneck
+/// The contract with Turtleneck: everything Lapal calls in it. Lapal always runs the newest Turtleneck
 /// installed (see `skill_dir`), so a Turtleneck release is picked up as soon as Turtleneck updates itself, as long as
-/// it still keeps this contract; `status` says what is missing when it does not. Raise `CONTRACT` when Twill
-/// starts relying on more, and `TESTED_WITH` with each Twill release checked against a newer Turtleneck.
+/// it still keeps this contract; `status` says what is missing when it does not. Raise `CONTRACT` when Lapal
+/// starts relying on more, and `TESTED_WITH` with each Lapal release checked against a newer Turtleneck.
 pub const CONTRACT: u32 = 1;
 pub const TESTED_WITH: &str = "0.6.8";
 const RUNNER_COMMANDS: [&str; 5] = ["resources", "context", "source-document", "study", "exam-history"];
@@ -373,7 +374,7 @@ pub fn status() -> Value {
     let Ok(skill) = skill_dir() else {
         return json!({"installed": false, "contract": CONTRACT, "testedWith": TESTED_WITH, "ok": false, "missing": ["Turtleneck"]});
     };
-    // A plugin cache folder is named for its version; the copy bundled in Twill says it in VERSION.
+    // A plugin cache folder is named for its version; the copy bundled in Lapal says it in VERSION.
     let version = fs::read_to_string(skill.join("../../VERSION")).map(|v| v.trim().to_string()).ok()
         .or_else(|| skill.parent().and_then(Path::parent).and_then(Path::file_name).map(|v| v.to_string_lossy().to_string()))
         .unwrap_or_default();
@@ -405,7 +406,7 @@ pub fn status() -> Value {
 pub fn update(apply: bool) -> Result<Value> {
     let skill = skill_dir()?;
     if apply && bundled_skill().is_some_and(|bundled| bundled == skill) {
-        bail!("This Turtleneck came with Twill and updates with Twill; install Turtleneck separately to update it on its own.");
+        bail!("This Turtleneck came with Lapal and updates with Lapal; install Turtleneck separately to update it on its own.");
     }
     let output = Command::new(python()).arg(skill.join("scripts/update_turtleneck.py"))
         .arg(if apply { "--apply" } else { "--force" }).current_dir(&skill).output()?;
@@ -595,7 +596,7 @@ pub fn launcher() -> Result<Value> {
 /// active one, which is then named. shortcut: TLS (tls.kku.ac.kr) only; take the site from Turtleneck if it adds others.
 fn account_runner(args: &[&str]) -> Result<Value> {
     // Each runner start costs seconds of Python; while Turtleneck's databases and account file are unchanged the last
-    // answer is still right, so it is kept beside Twill's data and reused.
+    // answer is still right, so it is kept beside Lapal's data and reused.
     let signature = turtleneck_signature();
     let cache = CACHE_DIR.get().map(|dir| dir.join("turtleneck-cache").join(format!("{}.json", args.join("_"))));
     if let Some(path) = &cache {
@@ -619,7 +620,7 @@ fn account_runner(args: &[&str]) -> Result<Value> {
     Ok(result)
 }
 
-/// Twill's data folder, for the Turtleneck answer cache; set once at start.
+/// Lapal's data folder, for the Turtleneck answer cache; set once at start.
 pub static CACHE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Size and change time of Turtleneck's databases and account file: any sync or account switch changes it.
@@ -683,15 +684,15 @@ fn data_dir() -> PathBuf {
     }
 }
 
-/// The installed Turtleneck skill: `PEER_NOTES_TURTLENECK`, else the newest version in the Codex or Claude plugin cache.
+/// The installed Turtleneck skill: `LAPAL_TURTLENECK`, else the newest version in the Codex or Claude plugin cache.
 fn skill_dir() -> Result<PathBuf> {
-    if let Some(dir) = env::var_os("PEER_NOTES_TURTLENECK") {
+    if let Some(dir) = env::var_os("LAPAL_TURTLENECK") {
         return Ok(PathBuf::from(dir));
     }
     let home = home();
     let roots = [home.join(".codex/plugins/cache/turtleneck/university-agent"), home.join(".claude/plugins/cache/kku-university-agent-local/university-agent")];
     let mut found: Vec<(Vec<u64>, PathBuf)> = Vec::new();
-    // The copy that ships inside Twill comes first, so an installed Turtleneck of the same or a newer version (which
+    // The copy that ships inside Lapal comes first, so an installed Turtleneck of the same or a newer version (which
     // its own updater keeps current) wins over it.
     if let Some(skill) = bundled_skill() {
         let version = fs::read_to_string(skill.join("../../VERSION")).unwrap_or_default();
@@ -710,7 +711,7 @@ fn skill_dir() -> Result<PathBuf> {
         }
     }
     found.into_iter().max_by(|a, b| a.0.cmp(&b.0)).map(|(_, skill)| skill)
-        .ok_or_else(|| anyhow!("Turtleneck is not installed (set PEER_NOTES_TURTLENECK to its skill folder)"))
+        .ok_or_else(|| anyhow!("Turtleneck is not installed (set LAPAL_TURTLENECK to its skill folder)"))
 }
 
 /// Turtleneck bundled in the app: `Resources/Turtleneck/skills/university-agent`, beside this core executable.
@@ -720,7 +721,7 @@ fn bundled_skill() -> Option<PathBuf> {
 }
 
 fn python() -> PathBuf {
-    if let Some(path) = env::var_os("PEER_NOTES_PYTHON") {
+    if let Some(path) = env::var_os("LAPAL_PYTHON") {
         return PathBuf::from(path);
     }
     // Apps do not get the shell's PATH; Turtleneck wants a current Python, which /usr/bin's 3.9 may not be.
@@ -742,9 +743,9 @@ mod tests {
         let skill = dir.path().join("9.9.9/skills/university-agent");
         fs::create_dir_all(skill.join("scripts")).unwrap();
         fs::write(skill.join("scripts/run_agent.py"), "print('resources context source-document study exam-history')").unwrap();
-        env::set_var("PEER_NOTES_TURTLENECK", &skill);
+        env::set_var("LAPAL_TURTLENECK", &skill);
         let status = status();
-        env::remove_var("PEER_NOTES_TURTLENECK");
+        env::remove_var("LAPAL_TURTLENECK");
         assert_eq!(status["version"], "9.9.9");
         assert_eq!(status["ok"], false);
         assert!(status["missing"].as_array().unwrap().iter().any(|m| m == "scripts/sync_tls.py"));

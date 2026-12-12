@@ -3,28 +3,28 @@
 <plist version="1.0"><dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleLocalizations</key><array><string>en</string><string>ko</string></array>
-    <key>CFBundleExecutable</key><string>PeerNotesMac</string>
-    <key>CFBundleIdentifier</key><string>com.peernotes.mac</string>
+    <key>CFBundleExecutable</key><string>Lapal</string>
+    <key>CFBundleIdentifier</key><string>com.lapal.mac</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleName</key><string>Twill</string>
+    <key>CFBundleName</key><string>Lapal</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>NSMicrophoneUsageDescription</key><string>Twill uses the microphone to save lecture recordings on this device.</string>
-    <key>NSLocalNetworkUsageDescription</key><string>Twill uses the local network to send notes directly to nearby devices.</string>
-    <key>NSBonjourServices</key><array><string>_peernotes._tcp</string></array>
+    <key>CFBundleShortVersionString</key><string>0.1.1</string>
+    <key>NSMicrophoneUsageDescription</key><string>Lapal uses the microphone to save lecture recordings on this device.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Lapal uses the local network to send notes directly to nearby devices.</string>
+    <key>NSBonjourServices</key><array><string>_lapal._tcp</string></array>
     <key>UTExportedTypeDeclarations</key>
     <array><dict>
-        <key>UTTypeIdentifier</key><string>com.peernotes.mac.tls-item</string>
-        <key>UTTypeDescription</key><string>Twill TLS material</string>
+        <key>UTTypeIdentifier</key><string>com.lapal.mac.tls-item</string>
+        <key>UTTypeDescription</key><string>Lapal TLS material</string>
         <key>UTTypeConformsTo</key><array><string>public.data</string></array>
     </dict><dict>
-        <key>UTTypeIdentifier</key><string>com.peernotes.mac.repository-block</string>
-        <key>UTTypeDescription</key><string>Twill repository block</string>
+        <key>UTTypeIdentifier</key><string>com.lapal.mac.repository-block</string>
+        <key>UTTypeDescription</key><string>Lapal repository block</string>
         <key>UTTypeConformsTo</key><array><string>public.data</string></array>
     </dict><dict>
-        <key>UTTypeIdentifier</key><string>com.peernotes.mac.sidebar-notes</string>
-        <key>UTTypeDescription</key><string>Twill sidebar notes</string>
+        <key>UTTypeIdentifier</key><string>com.lapal.mac.sidebar-notes</string>
+        <key>UTTypeDescription</key><string>Lapal sidebar notes</string>
         <key>UTTypeConformsTo</key><array><string>public.data</string></array>
     </dict></array>
 </dict></plist>

@@ -278,7 +278,7 @@ struct TLSHub: View {
         }
     }
 
-    /// Turtleneck opens its own login form in the browser; the password never passes through Twill.
+    /// Turtleneck opens its own login form in the browser; the password never passes through Lapal.
     private func reconnect() async {
         do {
             _ = try await core(["turtleneck-connect"])
@@ -459,7 +459,7 @@ struct TLSItemReference: Codable, Hashable, Transferable {
     let id: String
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "com.peernotes.mac.tls-item", conformingTo: .data))
+        CodableRepresentation(contentType: UTType(exportedAs: "com.lapal.mac.tls-item", conformingTo: .data))
     }
 }
 

@@ -29,7 +29,7 @@ pub mod guard;
 pub mod mcp;
 pub mod notes;
 
-pub const SERVICE: &str = "_peernotes._tcp.local.";
+pub const SERVICE: &str = "_lapal._tcp.local.";
 const MAX_FILE: u64 = 1024 * 1024 * 1024;
 const MAX_HEADER: usize = 4096;
 
@@ -77,6 +77,7 @@ pub fn init(dir: &Path) -> Result<String> {
     let ca_key = KeyPair::generate()?;
     let ca_cert = ca_params.self_signed(&ca_key)?;
     let issuer = Issuer::new(ca_params, ca_key);
+    // The name inside device certificates made before the Lapal name; kept so paired devices still verify.
     let mut leaf = CertificateParams::new(vec!["peer-notes.local".to_string()])?;
     leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     leaf.extended_key_usages = vec![
@@ -163,14 +164,14 @@ pub fn offer(dir: &Path, name: &str, address: &str) -> Result<String> {
         ca,
     };
     Ok(format!(
-        "peernotes://pair/v1/{}",
+        "lapal://pair/v1/{}",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload)?)
     ))
 }
 
 pub fn pair(dir: &Path, uri: &str) -> Result<Offer> {
     let encoded = uri
-        .strip_prefix("peernotes://pair/v1/")
+        .strip_prefix("lapal://pair/v1/")
         .context("invalid pairing URI")?;
     let peer: Offer = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded)?)?;
     if peer.version != 1 || peer.fingerprint != fingerprint(&peer.ca)? {
@@ -258,7 +259,7 @@ async fn write_json<T: Serialize, S: AsyncWriteExt + Unpin>(
 }
 
 pub async fn serve(dir: &Path, bind: SocketAddr, announce: bool) -> Result<()> {
-    serve_named(dir, bind, announce, "Twill").await
+    serve_named(dir, bind, announce, "Lapal").await
 }
 
 pub async fn serve_named(dir: &Path, bind: SocketAddr, announce: bool, alias: &str) -> Result<()> {

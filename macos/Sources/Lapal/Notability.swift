@@ -1,6 +1,6 @@
 import Foundation
 
-/// Brings a Notability note into Twill from the folder the notability-study skill's read-only `extract`
+/// Brings a Notability note into Lapal from the folder the notability-study skill's read-only `extract`
 /// command writes (`note.json` plus `media/assets`). Pages keep their PDF page, handwriting keeps its colour,
 /// width and pen-down/up times, and recordings keep their start times, so replay draws the writing with the audio.
 struct NotabilityExtraction: Decodable {
@@ -33,7 +33,7 @@ struct NotabilityExtraction: Decodable {
 }
 
 extension NotabilityExtraction.Stroke {
-    /// Points in Twill page units, timed evenly between pen down and pen up (Notability keeps no per-point times).
+    /// Points in Lapal page units, timed evenly between pen down and pen up (Notability keeps no per-point times).
     func inkStroke(scale: Double) -> InkStroke {
         let points = svgPathPoints(path).map { InkPoint(x: $0.x * scale, y: $0.y * scale) }
         let down = Double(raw_timestamp_fields["3"] ?? raw_timestamp_fields["1"] ?? 0) / 1000
@@ -47,7 +47,7 @@ extension NotabilityExtraction.Stroke {
 }
 
 /// Imports one extraction; returns a one-line summary. Uses the same core commands and recording files as the app.
-func importNotability(from folder: URL, dataDirectory: String = peerNotesDirectory) throws -> String {
+func importNotability(from folder: URL, dataDirectory: String = lapalDirectory) throws -> String {
     let note = try JSONDecoder().decode(NotabilityExtraction.self, from: Data(contentsOf: folder.appendingPathComponent("note.json")))
     let media = Dictionary(note.media.map { ($0.id.split(separator: "/").last.map { String($0.split(separator: ".")[0]) } ?? $0.id, $0) },
                            uniquingKeysWith: { first, _ in first })
@@ -59,7 +59,7 @@ func importNotability(from folder: URL, dataDirectory: String = peerNotesDirecto
     }
     func run(_ arguments: [String], body: Data? = nil) throws -> String {
         guard let body else { return try runCore(dataDirectory, arguments) }
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-import-\(UUID().uuidString)")
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-import-\(UUID().uuidString)")
         try body.write(to: temporary)
         defer { try? FileManager.default.removeItem(at: temporary) }
         return try runCore(dataDirectory, arguments + [temporary.path])

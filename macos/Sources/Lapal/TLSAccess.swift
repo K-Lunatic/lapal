@@ -86,13 +86,13 @@ struct TLSAccess<Label: View>: View {
 /// (its single-file permission), and the wording is remembered per course so the same approval can be reused.
 enum TLSApproval {
     static func saved(_ course: String) -> (String, String) {
-        let words = UserDefaults.standard.stringArray(forKey: "tlsApproval.\(peerNotesDirectory).\(course)") ?? []
+        let words = UserDefaults.standard.stringArray(forKey: "tlsApproval.\(lapalDirectory).\(course)") ?? []
         return words.count == 2 ? (words[0], words[1]) : ("", "")
     }
 
     static func record(_ ref: TLSItemReference, _ method: String) {
         UserDefaults.standard.set(["confirmedAt": Date(), "method": method, "version": 1] as [String: Any],
-                                  forKey: "tlsPermission.\(peerNotesDirectory).\(ref.courseID).\(ref.id).\(method)")
+                                  forKey: "tlsPermission.\(lapalDirectory).\(ref.courseID).\(ref.id).\(method)")
     }
 
     private struct Fetched: Decodable { let path: String }
@@ -107,7 +107,7 @@ enum TLSApproval {
         let data = try JSONSerialization.data(withJSONObject: consent)
         let result = try await core(["turtleneck-approved-file", file.id], stdin: String(decoding: data, as: UTF8.self))
         let path = try JSONDecoder().decode(Fetched.self, from: Data(result.utf8)).path
-        UserDefaults.standard.set([instructor, statement], forKey: "tlsApproval.\(peerNotesDirectory).\(file.courseId)")
+        UserDefaults.standard.set([instructor, statement], forKey: "tlsApproval.\(lapalDirectory).\(file.courseId)")
         return TLSFeed.File(id: file.id, courseId: file.courseId, title: file.title, extension: URL(fileURLWithPath: path).pathExtension.lowercased(),
                             status: "DOWNLOADED", localPath: path)
     }

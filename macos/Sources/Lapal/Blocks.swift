@@ -698,7 +698,7 @@ func localMediaURL(_ text: String) -> URL? {
     guard parts.count == 2, parts[0].hasPrefix("media-"), parts[0].count == 70,
           parts[0].dropFirst(6).allSatisfy({ $0.isHexDigit }),
           ["png", "jpg", "jpeg", "gif", "webp", "mp4", "webm"].contains(String(parts[1])) else { return nil }
-    return URL(fileURLWithPath: peerNotesDirectory).appendingPathComponent("notes/assets", isDirectory: true).appendingPathComponent(name)
+    return URL(fileURLWithPath: lapalDirectory).appendingPathComponent("notes/assets", isDirectory: true).appendingPathComponent(name)
 }
 
 /// Indices of the characters a block shows at `moment` of a replay: those started by then; text without times

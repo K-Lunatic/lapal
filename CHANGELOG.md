@@ -1,5 +1,13 @@
 # 변경 기록
 
+## 0.1.1 — 2026-12-12
+
+- 이름이 **Lapal**(Lapel + Pal)로 바뀌었습니다. 새 아이콘(검은 정장), 새 설치 화면. 처음 실행하면 예전 데이터·설정을 그대로 가져옵니다(예전 폴더 경로는 링크로 남음). 앱 식별자가 바뀌어 마이크·음성 인식 권한을 한 번 다시 묻습니다
+- 업데이트하면 설치된 `Twill.app`이 `Lapal.app`으로 이름까지 바뀝니다(이전 앱은 백업 폴더에 보관)
+- MCP 서버 이름이 `lapal`로 바뀌었습니다. Codex·Claude Code에 직접 등록했다면 이름과 경로(`Lapal.app/Contents/Resources/lapal-core`, 데이터 `~/Library/Application Support/Lapal`)를 바꿔 주세요
+- 후원(GitHub Sponsors)과 Supporter 빌드 알림: 업데이트 창에서 켤 수 있습니다
+- 암호화 백업: 노트·파일·녹음·AI 대화·캘린더를 내 iCloud Drive(또는 고른 폴더)에 암호화해 저장, 매일 자동 백업, 최근 7개 보관, 복원(현재 데이터는 옆에 그대로 보관). 복구 키가 있으면 다른 Mac에서도, Lapal 없이 macOS `aea`/`aa`로도 열 수 있음
+
 ## 0.1.0 — 2026-12-12
 
 첫 공개 릴리스.

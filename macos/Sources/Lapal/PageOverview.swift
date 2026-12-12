@@ -195,7 +195,7 @@ struct PageOverview: View {
     }
 
     private func render() async {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-overview-\(UUID().uuidString).pdf")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-overview-\(UUID().uuidString).pdf")
         defer { try? FileManager.default.removeItem(at: url) }
         // shortcut: draws every page again each time the page list changes; cache per page if big notes feel slow.
         await library.exportNotePDF(noteID, to: url, quietly: true)

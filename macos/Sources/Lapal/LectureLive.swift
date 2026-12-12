@@ -56,14 +56,14 @@ struct LiveLine: Identifiable {
     @available(macOS 26, *)
     private func listen(clock: @escaping @MainActor () -> Double, cued: @escaping @MainActor (LiveLine) -> Void) async throws -> () async -> Void {
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "ko-KR")) else {
-            throw NSError(domain: "PeerNotes", code: 41, userInfo: [NSLocalizedDescriptionKey: String(localized: "Korean speech recognition is not available on this Mac.")])
+            throw NSError(domain: "Lapal", code: 41, userInfo: [NSLocalizedDescriptionKey: String(localized: "Korean speech recognition is not available on this Mac.")])
         }
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             try await request.downloadAndInstall()
         }
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-            throw NSError(domain: "PeerNotes", code: 42, userInfo: [NSLocalizedDescriptionKey: String(localized: "No audio format for speech recognition.")])
+            throw NSError(domain: "Lapal", code: 42, userInfo: [NSLocalizedDescriptionKey: String(localized: "No audio format for speech recognition.")])
         }
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
@@ -73,7 +73,7 @@ struct LiveLine: Identifiable {
         let input = engine.inputNode
         let heard = input.outputFormat(forBus: 0)
         guard let converter = AVAudioConverter(from: heard, to: format) else {
-            throw NSError(domain: "PeerNotes", code: 43, userInfo: [NSLocalizedDescriptionKey: String(localized: "No audio format for speech recognition.")])
+            throw NSError(domain: "Lapal", code: 43, userInfo: [NSLocalizedDescriptionKey: String(localized: "No audio format for speech recognition.")])
         }
         let tap = Tap(converter: converter, format: format, feed: feed)
         input.installTap(onBus: 0, bufferSize: 4096, format: heard) { buffer, _ in tap.take(buffer) }
@@ -263,7 +263,7 @@ func coreTool(_ name: String, _ arguments: [String: Any]) async throws -> String
     let output = try await core(["mcp"], stdin: line)
     guard let reply = output.split(separator: "\n").last.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }),
           let result = reply["result"] as? [String: Any], result["isError"] as? Bool != true else {
-        throw NSError(domain: "PeerNotes", code: 44, userInfo: [NSLocalizedDescriptionKey: output])
+        throw NSError(domain: "Lapal", code: 44, userInfo: [NSLocalizedDescriptionKey: output])
     }
     return output
 }

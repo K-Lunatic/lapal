@@ -259,7 +259,7 @@ private struct ExamPlanSheet: View {
     @State private var busy = false
     @State private var error: String?
     private var chatBusy: Bool { hub.working[repository.id] != nil || hub.pending[repository.id] != nil }
-    private var storage: String { "conceptExam.\(peerNotesDirectory).\(repository.id)" }
+    private var storage: String { "conceptExam.\(lapalDirectory).\(repository.id)" }
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var visible: [Topic] { topics.filter { term.isEmpty || $0.name.localizedStandardContains(term) } }
     private var valid: Set<String> { draft.chosen.intersection(topics.map(\.name)) }

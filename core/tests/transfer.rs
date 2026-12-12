@@ -1,4 +1,4 @@
-use peer_notes_core::{hash_file, init, offer, pair, send, serve};
+use lapal_core::{hash_file, init, offer, pair, send, serve};
 use std::{
     net::{SocketAddr, TcpListener},
     path::Path,

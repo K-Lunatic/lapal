@@ -3,7 +3,7 @@ import SwiftUI
 import WebKit
 
 // Notes and web pages as tabs and windows. A note opens in its own window or as a tab of the current one (macOS
-// window tabs, so a tab drags out into a window and back), and a web page opens in Twill's own browser, which
+// window tabs, so a tab drags out into a window and back), and a web page opens in Lapal's own browser, which
 // the AI can see and use through the browser_* MCP tools (see core/src/mcp/browser.rs).
 
 /// What a browser window shows first.
@@ -19,7 +19,7 @@ struct BrowserStart: Codable, Hashable {
     static func asTab() { tabHost = NSApp.keyWindow }
 
     fileprivate static func place(_ window: NSWindow) {
-        window.tabbingIdentifier = "PeerNotes"
+        window.tabbingIdentifier = "Lapal"
         window.tabbingMode = .automatic
         guard let host = tabHost, host != window, host.isVisible else { tabHost = nil; return }
         tabHost = nil
@@ -60,7 +60,7 @@ struct NoteWindow: View {
             }
         }
         .frame(minWidth: 560, minHeight: 480)
-        .navigationTitle(library.title(of: noteID) ?? "Twill")
+        .navigationTitle(library.title(of: noteID) ?? "Lapal")
         .environmentObject(library)
         .joinsWindowTabs()
         .task { await library.reload() }
@@ -68,7 +68,7 @@ struct NoteWindow: View {
     }
 }
 
-/// A web page in a Twill tab, with its WKWebView, so the AI can read and use it.
+/// A web page in a Lapal tab, with its WKWebView, so the AI can read and use it.
 @MainActor final class BrowserTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, Identifiable {
     let id: String
     let web: WKWebView
@@ -153,7 +153,7 @@ struct NoteWindow: View {
 
     /// Follows `notes/mcp-browser-commands`, where the MCP server leaves the AI's browser commands, answering each.
     func followAssistantCommands() async {
-        let folder = URL(fileURLWithPath: peerNotesDirectory).appendingPathComponent("notes/mcp-browser-commands", isDirectory: true)
+        let folder = URL(fileURLWithPath: lapalDirectory).appendingPathComponent("notes/mcp-browser-commands", isDirectory: true)
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(300))
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { continue }
@@ -269,12 +269,12 @@ struct NoteWindow: View {
             guard let line = reply.split(separator: "\n").last,
                   let result = (try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["result"] as? [String: Any],
                   let content = (result["content"] as? [[String: Any]])?.first?["text"] as? String else { throw CocoaError(.fileReadCorruptFile) }
-            if result["isError"] as? Bool == true { throw NSError(domain: "PeerNotes", code: 1, userInfo: [NSLocalizedDescriptionKey: content]) }
+            if result["isError"] as? Bool == true { throw NSError(domain: "Lapal", code: 1, userInfo: [NSLocalizedDescriptionKey: content]) }
             return try JSONSerialization.jsonObject(with: Data(content.utf8))
         }
         let pages = try await call("list_pages", ["note_id": note]) as? [[String: Any]] ?? []
         guard let page = pages.last(where: { $0["deleted_at"] is NSNull })?["id"] as? Int64 ?? (pages.last?["id"] as? NSNumber)?.int64Value else {
-            throw NSError(domain: "PeerNotes", code: 2, userInfo: [NSLocalizedDescriptionKey: String(localized: "The note has no page to add it to.")])
+            throw NSError(domain: "Lapal", code: 2, userInfo: [NSLocalizedDescriptionKey: String(localized: "The note has no page to add it to.")])
         }
         _ = try await call("add_web_embed", ["note_id": note, "page_id": page, "url": url.absoluteString])
     }

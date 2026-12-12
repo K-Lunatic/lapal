@@ -55,8 +55,8 @@ fn handle(dir: &Path, message: &Value) -> Option<Value> {
         "initialize" => Ok(json!({
             "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "peer-notes", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Twill: a note is a list of pages (blank paper, or a PDF/image page); each page holds text blocks. \
+            "serverInfo": {"name": "lapal", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": "Lapal: a note is a list of pages (blank paper, or a PDF/image page); each page holds text blocks. \
                 Notes nest inside notes. Recordings belong to a note and carry an on-device transcript. \
                 Find notes with list_notes or search, read them with read_note (it gives page and block ids), then edit. \
                 Draw and type on pages with read_page_ink, draw_strokes and add_page_text. Control the running Mac recorder \

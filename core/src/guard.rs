@@ -1,4 +1,4 @@
-//! The chat hook: every message to an AI in Twill, and every tool an AI wants to run, passes here first.
+//! The chat hook: every message to an AI in Lapal, and every tool an AI wants to run, passes here first.
 //! Secrets never reach an AI; TLS requests go straight to Turtleneck's runner (an AI tends to refuse them even when
 //! they are allowed, and must not reach TLS any other way); everything else goes to the AI.
 

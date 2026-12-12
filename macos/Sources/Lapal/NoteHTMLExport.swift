@@ -30,7 +30,7 @@ private func pathSegment(_ value: String) -> String {
         let fileManager = FileManager.default
         let assetName = url.deletingPathExtension().lastPathComponent + ".assets"
         let assetDestination = url.deletingLastPathComponent().appendingPathComponent(assetName, isDirectory: true)
-        let stage = url.deletingLastPathComponent().appendingPathComponent(".peer-notes-html-\(UUID().uuidString)", isDirectory: true)
+        let stage = url.deletingLastPathComponent().appendingPathComponent(".lapal-html-\(UUID().uuidString)", isDirectory: true)
         var copies: [String: URL] = [:]
         defer {
             for copy in copies.values { try? fileManager.removeItem(at: copy) }
@@ -109,7 +109,7 @@ private func pathSegment(_ value: String) -> String {
         guard page.storage_kind == "external" else { return nil }
         let key = page.asset ?? "page-\(page.id)"
         if copies[key] == nil {
-            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-html-\(UUID().uuidString)")
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-html-\(UUID().uuidString)")
             _ = try await core(["note-copy", "\(noteID)", "\(page.id)", temp.path])
             copies[key] = temp
         }

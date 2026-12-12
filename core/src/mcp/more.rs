@@ -484,12 +484,12 @@ fn helper_data(dir: &Path, args: &[&str]) -> Result<String> { helper_at(Some(dir
 
 fn helper_at(dir: Option<&Path>, args: &[&str]) -> Result<String> {
     let exe = std::env::current_exe()?;
-    let app = exe.parent().and_then(Path::parent).map(|contents| contents.join("MacOS/PeerNotesMac"))
+    let app = exe.parent().and_then(Path::parent).map(|contents| contents.join("MacOS/Lapal"))
         .filter(|path| path.is_file())
-        .ok_or_else(|| anyhow!("this needs the Twill app: run the core from inside Twill.app"))?;
+        .ok_or_else(|| anyhow!("this needs the Lapal app: run the core from inside Lapal.app"))?;
     let mut command = Command::new(app);
     command.args(args);
-    if let Some(dir) = dir { command.env("PEER_NOTES_DATA_DIR",dir); }
+    if let Some(dir) = dir { command.env("LAPAL_DATA_DIR",dir); }
     let output = command.output()?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     if !output.status.success() {
@@ -628,6 +628,7 @@ pub(super) fn study_source(dir: &Path, store: &mut NoteStore, args: &Value) -> R
         (format!("peer-notes:repository:{note}:{}", scope.iter().map(i64::to_string).collect::<Vec<_>>().join(",")),
          format!("{title} · {}", names.join(", ")).chars().take(300).collect::<String>())
     } else {
+        // Stored key from before the Lapal name: Turtleneck matches documents by it, so it keeps its saved analysis.
         (format!("peer-notes:note:{note}"), title)
     };
     let source = json!({"schemaVersion":1,"sourceId":"local_files","sourceRef":reference,"title":title,"courseId":course_id,"sections":sections});

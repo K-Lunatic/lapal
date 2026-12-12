@@ -8,6 +8,7 @@ struct NoteView: View {
     let noteID: Int64
     @EnvironmentObject private var library: NoteLibrary
     @EnvironmentObject private var recording: RecordingController
+    @Environment(\.openWindow) private var openWindow
     @State private var title: String
     @State private var savedTitle: String
     @State private var pages: [PageInfo] = []
@@ -208,7 +209,7 @@ struct NoteView: View {
                     Button("Export Note as PDF…") { Task { await library.exportNotePDF(noteID) } }
                     Button("Export Note as HTML…") { Task { await library.exportNoteHTML(noteID) } }
                     Button("Export note metadata…") { Task { await library.exportManifest() } }
-                    Button("Back up all notes…") { Task { await library.backup() } }
+                    Button("Back up all notes…") { openWindow(id: "backup") }
                 } label: { Label("More", systemImage: "ellipsis.circle") }
             }
         }
@@ -896,7 +897,7 @@ struct PageView: View {
                 return
             }
             Task { @MainActor in
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-lasso-\(UUID().uuidString).png")
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-lasso-\(UUID().uuidString).png")
                 defer { try? FileManager.default.removeItem(at: url) }
                 do {
                     try png.write(to: url)
@@ -916,7 +917,7 @@ struct PageView: View {
         Task {
             defer { library.status = "" }
             lassoText = await Task.detached(priority: .userInitiated) {
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-lasso-\(UUID().uuidString).png")
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-lasso-\(UUID().uuidString).png")
                 defer { try? FileManager.default.removeItem(at: url) }
                 guard let png = NSBitmapImageRep(cgImage: picture).representation(using: .png, properties: [:]),
                       (try? png.write(to: url)) != nil else { return "" }
@@ -1018,7 +1019,7 @@ struct PageView: View {
             return drawn
         }
         let ext = page.mime_type == "application/pdf" ? "pdf" : "asset"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-page-\(UUID().uuidString).\(ext)")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-page-\(UUID().uuidString).\(ext)")
         defer { try? FileManager.default.removeItem(at: url) }
         _ = try await core(["note-copy", "\(noteID)", "\(page.id)", url.path])
         if page.mime_type == "application/pdf" {
@@ -1080,7 +1081,7 @@ struct PageView: View {
         }
         // Pages of one PDF appearing together wait for a single copy.
         let task = loading[asset] ?? Task {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-shared-\(asset)")
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-shared-\(asset)")
             try await copy(url)
             return url
         }
@@ -1092,7 +1093,7 @@ struct PageView: View {
         open.append((asset, document))
         while open.count > 3 {
             let closed = open.removeFirst()
-            try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-shared-\(closed.asset)"))
+            try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("lapal-shared-\(closed.asset)"))
         }
         return document
     }
@@ -1113,7 +1114,7 @@ private struct RepositoryBlockDrag: Codable, Transferable {
     let ids: [UUID]
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "com.peernotes.mac.repository-block", conformingTo: .data))
+        CodableRepresentation(contentType: UTType(exportedAs: "com.lapal.mac.repository-block", conformingTo: .data))
     }
 }
 

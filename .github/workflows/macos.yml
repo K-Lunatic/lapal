@@ -1,10 +1,10 @@
-name: Build Twill for macOS
+name: Build Lapal for macOS
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  twill:
-    name: twill-macos (${{ matrix.arch }})
+  lapal:
+    name: lapal-macos (${{ matrix.arch }})
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -25,22 +25,22 @@ jobs:
         shell: bash
         run: |
           bash macos/build-app.sh
-          bundle="macos/build/Twill.app"
-          core="$bundle/Contents/Resources/peer-notes-core"
-          test "$(lipo -archs "$bundle/Contents/MacOS/PeerNotesMac")" = "${{ matrix.arch }}"
+          bundle="macos/build/Lapal.app"
+          core="$bundle/Contents/Resources/lapal-core"
+          test "$(lipo -archs "$bundle/Contents/MacOS/Lapal")" = "${{ matrix.arch }}"
           test "$(lipo -archs "$core")" = "${{ matrix.arch }}"
-          archive="Twill-macOS-${{ matrix.arch }}.zip"
+          archive="Lapal-macOS-${{ matrix.arch }}.zip"
           ditto -c -k --keepParent "$bundle" "$archive"
           smoke_dir="$(mktemp -d)"
           ditto -x -k "$archive" "$smoke_dir"
-          extracted="$smoke_dir/Twill.app"
-          test -x "$extracted/Contents/MacOS/PeerNotesMac"
+          extracted="$smoke_dir/Lapal.app"
+          test -x "$extracted/Contents/MacOS/Lapal"
           codesign --verify --deep --strict "$extracted"
-          extracted_core="$extracted/Contents/Resources/peer-notes-core"
+          extracted_core="$extracted/Contents/Resources/lapal-core"
           "$extracted_core" "$smoke_dir/data" note-new "Bundle smoke test"
           "$extracted_core" "$smoke_dir/data" note-list | grep -F "Bundle smoke test"
       - uses: actions/upload-artifact@v4
         with:
-          name: Twill-macOS-${{ matrix.arch }}
-          path: Twill-macOS-${{ matrix.arch }}.zip
+          name: Lapal-macOS-${{ matrix.arch }}
+          path: Lapal-macOS-${{ matrix.arch }}.zip
           if-no-files-found: error

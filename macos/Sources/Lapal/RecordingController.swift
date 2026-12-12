@@ -100,7 +100,7 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
             let note: String?
             let created_ms: Int64
         }
-        let folder = URL(fileURLWithPath: peerNotesDirectory).appendingPathComponent("notes/mcp-recording-commands", isDirectory: true)
+        let folder = URL(fileURLWithPath: lapalDirectory).appendingPathComponent("notes/mcp-recording-commands", isDirectory: true)
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(500))
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { continue }
@@ -165,9 +165,9 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
     private var playbackCompleted = 0.0
     private var lastStorageCheck = -1
 
-    /// Inside the data folder, so a copy of the app run on other data (PEER_NOTES_DATA_DIR) never touches these.
+    /// Inside the data folder, so a copy of the app run on other data (LAPAL_DATA_DIR) never touches these.
     private var folder: URL {
-        URL(fileURLWithPath: peerNotesDirectory).appendingPathComponent("recordings", isDirectory: true)
+        URL(fileURLWithPath: lapalDirectory).appendingPathComponent("recordings", isDirectory: true)
     }
 
     override init() {
@@ -296,7 +296,7 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
     func importTranscript(from url: URL, for session: RecordingInfo) throws {
         let data = try Data(contentsOf: url)
         guard data.count <= 32 * 1024 * 1024 else {
-            throw NSError(domain: "PeerNotes", code: 30, userInfo: [NSLocalizedDescriptionKey: "Transcript file is larger than 32 MiB"])
+            throw NSError(domain: "Lapal", code: 30, userInfo: [NSLocalizedDescriptionKey: "Transcript file is larger than 32 MiB"])
         }
         let segments = try JSONDecoder().decode([TranscriptSegment].self, from: data)
         var previousEnd = 0.0
@@ -306,7 +306,7 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
                   segment.start >= previousEnd,
                   !segment.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   segment.text.count <= 20_000 else {
-                throw NSError(domain: "PeerNotes", code: 31, userInfo: [NSLocalizedDescriptionKey: "Transcript timestamps or text are invalid"])
+                throw NSError(domain: "Lapal", code: 31, userInfo: [NSLocalizedDescriptionKey: "Transcript timestamps or text are invalid"])
             }
             previousEnd = segment.end
         }
@@ -396,7 +396,7 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
             status = "Cohere runner is available in a packaged build."
             return
         }
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-cohere-\(UUID().uuidString).json")
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-cohere-\(UUID().uuidString).json")
         let errors = output.appendingPathExtension("log")
         FileManager.default.createFile(atPath: output.path, contents: nil)
         FileManager.default.createFile(atPath: errors.path, contents: nil)
@@ -406,7 +406,7 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
             let errorHandle = try FileHandle(forWritingTo: errors)
             defer { try? handle.close(); try? errorHandle.close() }
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PEER_NOTES_COHERE_PYTHON"] ?? "/usr/bin/python3")
+            process.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["LAPAL_COHERE_PYTHON"] ?? "/usr/bin/python3")
             var arguments = [script.path, "ko"]
             var offset = 0.0
             for segment in session.segments {
@@ -471,7 +471,7 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
             audio.currentTime = max(0, offset)
             player = audio
             guard autoplay else { return }
-            guard audio.play() else { throw NSError(domain: "PeerNotes", code: 20, userInfo: [NSLocalizedDescriptionKey: "Audio playback could not start"]) }
+            guard audio.play() else { throw NSError(domain: "Lapal", code: 20, userInfo: [NSLocalizedDescriptionKey: "Audio playback could not start"]) }
             isPlaying = true
             startPlaybackTimer()
         } catch {
@@ -668,14 +668,14 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
     }
 
     private func startSegment() throws {
-        guard let sessionFolder, var info else { throw NSError(domain: "PeerNotes", code: 2, userInfo: [NSLocalizedDescriptionKey: "Recording session is unavailable"]) }
+        guard let sessionFolder, var info else { throw NSError(domain: "Lapal", code: 2, userInfo: [NSLocalizedDescriptionKey: "Recording session is unavailable"]) }
         segmentIndex += 1
         let id = UUID()
         let fileName = String(format: "segment-%04d.m4a", segmentIndex)
         let url = sessionFolder.appendingPathComponent(fileName)
         let audio = try AVAudioRecorder(url: url, settings: audioSettings())
         guard audio.prepareToRecord(), audio.record() else {
-            throw NSError(domain: "PeerNotes", code: 3, userInfo: [NSLocalizedDescriptionKey: "Audio input could not start"])
+            throw NSError(domain: "Lapal", code: 3, userInfo: [NSLocalizedDescriptionKey: "Audio input could not start"])
         }
         info.segments.append(RecordingSegment(id: id, startedAt: Date(), fileName: fileName, duration: 0, byteCount: 0, state: "recording"))
         self.info = info

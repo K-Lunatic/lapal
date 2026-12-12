@@ -1,5 +1,5 @@
-// Draws the Twill app icon (ribbons woven over and under, like twill cloth: notes, recordings and AI woven together)
-// and writes AppIcon.icns next to it. Run: swift macos/icon/make-icon.swift
+// Draws the Lapal app icon (a black suit: satin lapels, a white shirt and slim tie) and writes AppIcon.icns next
+// to it. Run: swift macos/icon/make-icon.swift
 import AppKit
 
 func render(_ size: CGFloat) -> NSBitmapImageRep {
@@ -9,42 +9,40 @@ func render(_ size: CGFloat) -> NSBitmapImageRep {
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let cg = NSGraphicsContext.current!.cgContext
     let s = size / 1024
-    // macOS icon grid: an 824pt rounded square centred in 1024.
-    let tile = NSBezierPath(roundedRect: NSRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s), xRadius: 185 * s, yRadius: 185 * s)
-    NSGradient(colors: [NSColor(red: 0.27, green: 0.24, blue: 0.62, alpha: 1), NSColor(red: 0.12, green: 0.13, blue: 0.33, alpha: 1)])!
-        .draw(in: tile, angle: -60)
-    cg.saveGState()
-    tile.addClip()
-    // A ribbon: a band of width w through (cx, cy) at `angle` degrees, long enough to cross the tile.
-    func ribbon(_ cx: CGFloat, _ cy: CGFloat, _ angle: CGFloat) -> NSBezierPath {
-        let path = NSBezierPath(roundedRect: NSRect(x: -270 * s, y: -58 * s, width: 540 * s, height: 116 * s), xRadius: 58 * s, yRadius: 58 * s)
-        let t = AffineTransform(translationByX: cx * s, byY: cy * s)
-        var r = AffineTransform(rotationByDegrees: angle)
-        r.append(t)
-        path.transform(using: r)
+    func poly(_ points: [(CGFloat, CGFloat)]) -> NSBezierPath {
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: points[0].0 * s, y: points[0].1 * s))
+        for p in points.dropFirst() { path.line(to: NSPoint(x: p.0 * s, y: p.1 * s)) }
+        path.close()
         return path
     }
-    let rising = [(-82.0, 0.98, 0.95, 0.90), (82.0, 0.98, 0.95, 0.90)].map { (offset, r, g, b) in
-        (ribbon(512 + offset * 1.4142 * 0.7071, 512 - offset * 1.4142 * 0.7071, 45), NSColor(red: r, green: g, blue: b, alpha: 1)) }
-    let falling = [(-116.0, 0.99, 0.70, 0.38), (116.0, 0.55, 0.80, 0.98)].map { (offset, r, g, b) in
-        (ribbon(512 + offset * 0.7071, 512 + offset * 0.7071, -45), NSColor(red: r, green: g, blue: b, alpha: 1)) }
+    func gray(_ v: CGFloat) -> NSColor { NSColor(white: v, alpha: 1) }
+    // macOS icon grid: an 824pt rounded square centred in 1024. Matte black cloth.
+    let tile = NSBezierPath(roundedRect: NSRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s), xRadius: 185 * s, yRadius: 185 * s)
+    NSGradient(colors: [gray(0.13), gray(0.04)])!.draw(in: tile, angle: -90)
+    cg.saveGState()
+    tile.addClip()
     let shadow = NSShadow()
-    shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.6)
     shadow.shadowBlurRadius = 22 * s
-    shadow.shadowOffset = NSSize(width: 0, height: -8 * s)
-    func fill(_ path: NSBezierPath, _ color: NSColor) {
-        cg.saveGState(); shadow.set(); color.setFill(); path.fill(); cg.restoreGState()
-    }
-    for (path, color) in falling { fill(path, color) }
-    for (path, color) in rising { fill(path, color) }
-    // Over and under: at alternate crossings the falling ribbon comes back on top, which makes it a weave.
-    for (i, (down, downColor)) in falling.enumerated() {
-        for (j, (up, _)) in rising.enumerated() where (i + j) % 2 == 0 {
-            cg.saveGState()
-            up.addClip()
-            fill(down, downColor)
-            cg.restoreGState()
-        }
+    shadow.shadowOffset = NSSize(width: 0, height: -6 * s)
+    // The shirt in the V, and a slim black tie.
+    let shirt = poly([(392, 940), (632, 940), (512, 360)])
+    NSGradient(colors: [gray(0.97), gray(0.84)])!.draw(in: shirt, angle: -90)
+    let tie = poly([(500, 818), (524, 818), (536, 700), (512, 470), (488, 700)])
+    gray(0.07).setFill(); tie.fill()
+    poly([(492, 860), (532, 860), (526, 818), (498, 818)]).fill()
+    // Peak lapels in satin: a soft sheen across each, a fine edge where they meet the shirt.
+    for side in [-1.0, 1.0] {
+        func m(_ x: CGFloat) -> CGFloat { 512 + (x - 512) * CGFloat(side) }
+        let lapel = poly([(m(512), 360), (m(392), 940), (m(318), 940), (m(292), 820), (m(196), 760), (m(262), 690), (m(232), 600)])
+        cg.saveGState(); shadow.set(); gray(0.16).setFill(); lapel.fill(); cg.restoreGState()
+        cg.saveGState(); lapel.addClip()
+        NSGradient(colors: [gray(0.30), gray(0.15), gray(0.22)])!.draw(in: lapel, angle: side < 0 ? -55 : -125)
+        cg.restoreGState()
+        NSColor.white.withAlphaComponent(0.10).setStroke()
+        let edge = NSBezierPath(); edge.move(to: NSPoint(x: m(512) * s, y: 360 * s)); edge.line(to: NSPoint(x: m(392) * s, y: 940 * s))
+        edge.lineWidth = 3 * s; edge.stroke()
     }
     cg.restoreGState()
     NSGraphicsContext.restoreGraphicsState()

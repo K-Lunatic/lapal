@@ -17,7 +17,7 @@ struct SpokenLine: Equatable, Codable {
 @available(macOS 26, *)
 func transcribeSpeech(_ files: [(url: URL, offset: Double)], locale: Locale, longest: Double = 15) async throws -> [SpokenLine] {
     guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
-        throw NSError(domain: "PeerNotes", code: 40, userInfo: [NSLocalizedDescriptionKey: "Speech recognition does not support \(locale.identifier)"])
+        throw NSError(domain: "Lapal", code: 40, userInfo: [NSLocalizedDescriptionKey: "Speech recognition does not support \(locale.identifier)"])
     }
     var lines: [SpokenLine] = []
     for (url, offset) in files {

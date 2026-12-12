@@ -5,14 +5,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 func coreURL() throws -> URL {
-    if let path = ProcessInfo.processInfo.environment["PEER_NOTES_CORE"], FileManager.default.isExecutableFile(atPath: path) {
+    if let path = ProcessInfo.processInfo.environment["LAPAL_CORE"], FileManager.default.isExecutableFile(atPath: path) {
         return URL(fileURLWithPath: path)
     }
-    if let bundled = Bundle.main.resourceURL?.appendingPathComponent("peer-notes-core"),
+    if let bundled = Bundle.main.resourceURL?.appendingPathComponent("lapal-core"),
        FileManager.default.isExecutableFile(atPath: bundled.path) {
         return bundled
     }
-    throw NSError(domain: "PeerNotes", code: 1, userInfo: [NSLocalizedDescriptionKey: "Set PEER_NOTES_CORE to the built Rust executable path."])
+    throw NSError(domain: "Lapal", code: 1, userInfo: [NSLocalizedDescriptionKey: "Set LAPAL_CORE to the built Rust executable path."])
 }
 
 func runCore(_ dataDirectory: String, _ arguments: [String], input: Data? = nil) throws -> String {
@@ -33,13 +33,13 @@ func runCore(_ dataDirectory: String, _ arguments: [String], input: Data? = nil)
     process.waitUntilExit()
     let text = String(data: data, encoding: .utf8) ?? ""
     if process.terminationStatus != 0 {
-        throw NSError(domain: "PeerNotes", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: text])
+        throw NSError(domain: "Lapal", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: text])
     }
     return text.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 /// Keeps a helper from outliving the app that started it. A helper runs as the same app, so one left running
-/// (its app force-quit) makes macOS hand the next launch's "open a window" to it, and Twill opens with no window.
+/// (its app force-quit) makes macOS hand the next launch's "open a window" to it, and Lapal opens with no window.
 private nonisolated(unsafe) var parentWatch: DispatchSourceTimer?
 
 private func exitWithParent() {
@@ -141,21 +141,24 @@ enum Launch {
         if (3...4).contains(arguments.count), arguments[1] == "--import-notability" {
             do {
                 print(try importNotability(from: URL(fileURLWithPath: arguments[2], isDirectory: true),
-                                           dataDirectory: arguments.count == 4 ? arguments[3] : peerNotesDirectory))
+                                           dataDirectory: arguments.count == 4 ? arguments[3] : lapalDirectory))
                 exit(0)
             } catch {
                 FileHandle.standardError.write(Data("Import failed: \(error.localizedDescription)\n".utf8))
                 exit(1)
             }
         }
-        PeerNotesMac.main()
+        // Folders and settings from before the Lapal name, then a staged restore, before anything opens the notes.
+        LegacyMigration.run()
+        BackupManager.finishPendingRestore()
+        LapalApp.main()
     }
 }
 
-struct PeerNotesMac: App {
+struct LapalApp: App {
     @StateObject private var recording = RecordingController()
     var body: some Scene {
-        WindowGroup("Twill") { RootView().environmentObject(recording).joinsWindowTabs() }
+        WindowGroup("Lapal") { RootView().environmentObject(recording).joinsWindowTabs() }
             // ⌘N makes a note (RootView), not a second window.
             // ⌘P opens Quick Open (see RootView) rather than Print.
             .commands {
@@ -165,6 +168,7 @@ struct PeerNotesMac: App {
                 }
                 CommandGroup(replacing: .printItem) {}
                 UpdateCommands()
+                BackupCommands()
             }
         // A note on its own, as a window or a tab of another window.
         WindowGroup("Note", id: "note", for: Int64.self) { $note in
@@ -173,16 +177,18 @@ struct PeerNotesMac: App {
         WindowGroup("Browser", id: "browser", for: BrowserStart.self) { $start in
             BrowserView(start: start ?? BrowserStart(url: "")).environmentObject(recording)
         }
-        Window("Twill Updates", id: "update") { UpdateView().environmentObject(recording) }
+        Window("Lapal Updates", id: "update") { UpdateView().environmentObject(recording) }
+            .windowResizability(.contentSize)
+        Window("Backups", id: "backup") { BackupView().environmentObject(recording) }
             .windowResizability(.contentSize)
         Settings { AgentAccountsView() }
     }
 }
 
-var peerNotesDirectory: String {
-    if let target = ProcessInfo.processInfo.environment["PEER_NOTES_DATA_DIR"], !target.isEmpty { return target }
+var lapalDirectory: String {
+    if let target = ProcessInfo.processInfo.environment["LAPAL_DATA_DIR"], !target.isEmpty { return target }
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    return base.appendingPathComponent("PeerNotes", isDirectory: true).path
+    return base.appendingPathComponent("Lapal", isDirectory: true).path
 }
 
 /// Recordings, transcripts and device pairing. Notes live in `RootView`.
@@ -200,10 +206,10 @@ struct DevicesView: View {
     @State private var status = String(localized: "Ready for local work")
     @State private var server: Process?
 
-    private var dataDirectory: String { peerNotesDirectory }
+    private var dataDirectory: String { lapalDirectory }
 
     private var incomingFingerprint: String? {
-        let prefix = "peernotes://pair/v1/"
+        let prefix = "lapal://pair/v1/"
         guard incomingInvitation.hasPrefix(prefix) else { return nil }
         let encoded = String(incomingInvitation.dropFirst(prefix.count))
         let padded = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")

@@ -1,12 +1,12 @@
 # 개인정보 처리
 
-Twill은 운영 서버와 계정이 없는 로컬 앱입니다.
+Lapal은 운영 서버와 계정이 없는 로컬 앱입니다.
 
 ## 이 Mac에만 저장되는 것
 
-- 노트, 페이지, 필기, 녹음, 전사, 시험 기록: `~/Library/Application Support/PeerNotes`
+- 노트, 페이지, 필기, 녹음, 전사, 시험 기록: `~/Library/Application Support/Lapal`
 - 터틀넥이 가져온 학교 자료와 기록: `~/.university-agent` (터틀넥의 [개인정보 처리](https://github.com/K-Lunatic/Turtleneck/blob/turtleneck/PRIVACY.md)를 따릅니다)
-- 학교 비밀번호는 터틀넥이 macOS 키체인에만 저장합니다. Twill은 비밀번호를 보거나 저장하지 않습니다.
+- 학교 비밀번호는 터틀넥이 macOS 키체인에만 저장합니다. Lapal은 비밀번호를 보거나 저장하지 않습니다.
 
 ## 밖으로 나가는 것
 

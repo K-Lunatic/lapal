@@ -534,7 +534,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "peer-notes-core"
+name = "lapal-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",

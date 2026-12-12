@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// AI agents the user already pays for (Claude, Codex, Gemini), run on this Mac over the Agent Client Protocol (ACP),
-/// the way Orca and Zed run them. Each session gets the Twill MCP server, so the agent can read and edit notes.
+/// the way Orca and Zed run them. Each session gets the Lapal MCP server, so the agent can read and edit notes.
 struct AgentKind: Identifiable, Hashable {
     let id: String
     let name: String
@@ -24,7 +24,7 @@ let agentKinds = [
 
 /// Downloaded agent programs: kept apart from notes so backups stay small.
 let agentsDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    .appendingPathComponent("Peer Notes Agents", isDirectory: true)
+    .appendingPathComponent("Lapal Agents", isDirectory: true)
 
 /// Where command-line tools live. Apps do not get the shell's PATH.
 /// shortcut: misses Node installed through nvm/fnm; add their folders if someone uses them.
@@ -159,7 +159,7 @@ struct JSONObject: @unchecked Sendable {
 let agentWorkspace = agentsDirectory.appendingPathComponent("workspace", isDirectory: true)
 
 struct ChatItem: Identifiable {
-    /// `hook`: handled by Twill before any AI saw it (see core/src/guard.rs); `status` names the action.
+    /// `hook`: handled by Lapal before any AI saw it (see core/src/guard.rs); `status` names the action.
     enum Role { case user, agent, tool, note, hook }
     let id = UUID()
     let role: Role
@@ -180,7 +180,7 @@ struct AgentOption: Identifiable {
     var current: String
     let choices: [Choice]
 
-    /// The categories shown in the chat. The agent's permission mode stays as it is: Twill asks per tool.
+    /// The categories shown in the chat. The agent's permission mode stays as it is: Lapal asks per tool.
     static let shown = ["model", "thought_level", "speed"]
 
     init?(_ json: [String: Any]) {
@@ -255,9 +255,9 @@ struct UsageLimit {
                 if self.state == .ready || self.state == .starting { self.state = .failed(String(localized: "The agent stopped.")) }
             }
             let started = try await connection.initialize()
-            // Not "peer-notes": that name is taken by the server users register in their own Codex/Claude settings, and
+            // Not "lapal": that name is taken by the server users register in their own Codex/Claude settings, and
             // Codex then skips this one (its startup fails) and uses theirs, which may point at other data.
-            let servers: [[String: Any]] = [["name": agentServerName, "command": try coreURL().path, "args": [peerNotesDirectory, "mcp"], "env": [[String: String]]()]]
+            let servers: [[String: Any]] = [["name": agentServerName, "command": try coreURL().path, "args": [lapalDirectory, "mcp"], "env": [[String: String]]()]]
             let canLoad = (started["agentCapabilities"] as? [String: Any])?["loadSession"] as? Bool == true
             if canLoad, let saved = hub.savedChat(savedKey) {
                 // The agent replays the conversation as updates, which rebuild the messages.
@@ -466,7 +466,7 @@ struct UsageLimit {
         case "user_message_chunk":
             // Replayed when a saved conversation opens; the note line we add to each message is not the user's.
             var said = text
-            if said.hasPrefix(notePrefix), let end = said.range(of: "\n\n") { said = String(said[end.upperBound...]) }
+            if said.hasPrefix(notePrefix) || said.hasPrefix(oldNotePrefix), let end = said.range(of: "\n\n") { said = String(said[end.upperBound...]) }
             if said.hasPrefix("[Earlier in this note's chat"), let end = said.range(of: "[End of earlier chat]\n\n") { said = String(said[end.upperBound...]) }
             append(.user, said)
         case "tool_call":
@@ -500,7 +500,7 @@ struct UsageLimit {
         }
     }
 
-    /// A Twill tool naming a page of this note marks that page as the one the AI is on.
+    /// A Lapal tool naming a page of this note marks that page as the one the AI is on.
     private func noteWorkingPage(_ call: [String: Any]) {
         guard let input = call["rawInput"] as? [String: Any] else { return }
         let page = (input["page_id"] as? NSNumber)?.int64Value ?? (input["to_page_id"] as? NSNumber)?.int64Value
@@ -526,7 +526,7 @@ struct UsageLimit {
         if let reason = await blocked(call) {
             let reject = ask.options.first { $0.2.hasPrefix("reject") }?.0
             answer(ask, optionID: reject)
-            items.append(ChatItem(role: .hook, text: String(localized: "Blocked by Twill: \(reason)."), status: "block"))
+            items.append(ChatItem(role: .hook, text: String(localized: "Blocked by Lapal: \(reason)."), status: "block"))
         } else {
             permission = ask
         }
@@ -534,7 +534,7 @@ struct UsageLimit {
 
     private func stop(because reason: String) {
         cancel()
-        items.append(ChatItem(role: .hook, text: String(localized: "Stopped by Twill: \(reason)."), status: "block"))
+        items.append(ChatItem(role: .hook, text: String(localized: "Stopped by Lapal: \(reason)."), status: "block"))
     }
 
     private func append(_ role: ChatItem.Role, _ text: String) {
@@ -553,9 +553,11 @@ struct UsageLimit {
     }
 }
 
-private let notePrefix = "[Peer Notes]"
+private let notePrefix = "[Lapal]"
+/// What chats saved before the Lapal name start with.
+private let oldNotePrefix = "[Peer Notes]"
 /// The notes MCP server the app gives each AI session.
-let agentServerName = "peer-notes-app"
+let agentServerName = "lapal-app"
 
 struct AgentAccount: Codable, Identifiable, Hashable {
     /// "" for the system default: the agent's usual login (~/.claude, ~/.codex).
@@ -574,7 +576,7 @@ struct AgentAccount: Codable, Identifiable, Hashable {
     @Published var working: [Int64: (page: Int64, agent: String)] = [:]
     @Published private(set) var sessions: [String: ChatSession] = [:]
     @Published private(set) var installing: Set<String> = []
-    /// Accounts added in Twill, per agent.
+    /// Accounts added in Lapal, per agent.
     @Published private(set) var added: [String: [AgentAccount]]
     /// The account each agent uses now, per agent ("" = system default).
     @Published private(set) var active: [String: String]
@@ -871,11 +873,11 @@ struct AgentAccount: Codable, Identifiable, Hashable {
         }
     }
 
-    /// Opens Terminal on the agent's own sign-in command, in the account's folder; Twill never sees its secrets.
+    /// Opens Terminal on the agent's own sign-in command, in the account's folder; Lapal never sees its secrets.
     func logIn(_ kind: AgentKind, account: String) {
         guard let command = toolPath(kind.login[0]) ?? bundledLogin(kind) else { problem = String(localized: "Install \(kind.name) first."); return }
         let quote = { (text: String) in "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let script = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-\(kind.id)-login.command")
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-\(kind.id)-login.command")
         var lines = ["#!/bin/zsh", "export PATH=\(quote(toolDirectories.joined(separator: ":")))"]
         if let variable = kind.homeVariable, let home = environment(kind, account: account)[variable] {
             lines += ["export \(variable)=\(quote(home))", "unset CLAUDE_CODE_OAUTH_TOKEN"]
@@ -1121,7 +1123,7 @@ private struct AgentChat: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(session.items) { item in row(item).id(item.id) }
                     if session.state == .starting {
-                        // While the agent starts and replays the conversation, the turns Twill kept are shown.
+                        // While the agent starts and replays the conversation, the turns Lapal kept are shown.
                         if session.items.isEmpty {
                             ForEach(Array(NoteChatLog(note: session.noteID).read().suffix(6).enumerated()), id: \.offset) { _, turn in
                                 VStack(alignment: .leading, spacing: 6) {
@@ -1248,7 +1250,7 @@ private struct AgentChat: View {
     private func hookCard(_ item: ChatItem) -> some View {
         let blocked = item.status == "block"
         return VStack(alignment: .leading, spacing: 8) {
-            Label(blocked ? String(localized: "Blocked") : String(localized: "Done by Twill with Turtleneck"),
+            Label(blocked ? String(localized: "Blocked") : String(localized: "Done by Lapal with Turtleneck"),
                   systemImage: blocked ? "hand.raised.fill" : "graduationcap.fill")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(blocked ? Color.red : Color.accentColor)
@@ -1503,7 +1505,7 @@ struct NoteChatLog {
     let note: Int64
 
     private var url: URL {
-        URL(fileURLWithPath: peerNotesDirectory).appendingPathComponent("agent-chats", isDirectory: true).appendingPathComponent("\(note).json")
+        URL(fileURLWithPath: lapalDirectory).appendingPathComponent("agent-chats", isDirectory: true).appendingPathComponent("\(note).json")
     }
 
     func read() -> [Turn] {

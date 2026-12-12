@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Turtleneck inside Twill: the TLS course files it has, to make into notes or add to one, and every exam it has
-/// saved. All of it goes through Turtleneck's own runner (see core/src/mcp/turtleneck.rs); Twill never talks to
+/// Turtleneck inside Lapal: the TLS course files it has, to make into notes or add to one, and every exam it has
+/// saved. All of it goes through Turtleneck's own runner (see core/src/mcp/turtleneck.rs); Lapal never talks to
 /// TLS itself, and Turtleneck downloads a file only after its own permission checks.
 struct TurtleneckSheet: View {
     /// The note to add files to, when opened from one.
@@ -48,7 +48,7 @@ struct TurtleneckSheet: View {
             Button("Update") { Task { await update(apply: true) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Turtleneck's own updater installs the new release. Twill uses it right away if it still keeps Twill's contract.")
+            Text("Turtleneck's own updater installs the new release. Lapal uses it right away if it still keeps Lapal's contract.")
         }
     }
 
@@ -64,8 +64,8 @@ struct TurtleneckSheet: View {
             Spacer()
             if let status, status.installed {
                 if status.bundled == true {
-                    Text("Included with Twill").font(.caption).foregroundStyle(.secondary)
-                        .help("This Turtleneck came with Twill and updates with it. Install Turtleneck separately to update it on its own.")
+                    Text("Included with Lapal").font(.caption).foregroundStyle(.secondary)
+                        .help("This Turtleneck came with Lapal and updates with it. Install Turtleneck separately to update it on its own.")
                 } else if status.updateAvailable == true {
                     Button("Update to \(status.remoteVersion ?? "")") { confirmingUpdate = true }.disabled(updating)
                 }
@@ -82,7 +82,7 @@ struct TurtleneckSheet: View {
             if !status.installed {
                 Text("Turtleneck is not installed on this Mac.").foregroundStyle(.orange)
             } else if !status.ok {
-                Text("Turtleneck \(status.version ?? "") no longer has what Twill uses: \(status.missing.joined(separator: ", "))")
+                Text("Turtleneck \(status.version ?? "") no longer has what Lapal uses: \(status.missing.joined(separator: ", "))")
                     .foregroundStyle(.red).textSelection(.enabled)
             } else {
                 Text("Turtleneck \(status.version ?? "") · contract \(status.contract) OK").foregroundStyle(.secondary)

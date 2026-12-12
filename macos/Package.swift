@@ -2,8 +2,8 @@
 import PackageDescription
 
 let package = Package(
-    name: "PeerNotesMac",
+    name: "Lapal",
     platforms: [.macOS(.v14)],
-    products: [.executable(name: "PeerNotesMac", targets: ["PeerNotesMac"])],
-    targets: [.executableTarget(name: "PeerNotesMac")]
+    products: [.executable(name: "Lapal", targets: ["Lapal"])],
+    targets: [.executableTarget(name: "Lapal")]
 )

@@ -76,19 +76,19 @@ let untitled = String(localized: "Untitled")
 
 /// Runs a core command off the main thread.
 func core(_ arguments: [String]) async throws -> String {
-    let directory = peerNotesDirectory
+    let directory = lapalDirectory
     return try await Task.detached(priority: .userInitiated) { try runCore(directory, arguments) }.value
 }
 
 /// Runs a core command that reads `input` from stdin: text that may hold a secret never goes in arguments or files.
 func core(_ arguments: [String], stdin input: String) async throws -> String {
-    let directory = peerNotesDirectory
+    let directory = lapalDirectory
     return try await Task.detached(priority: .userInitiated) { try runCore(directory, arguments, input: Data(input.utf8)) }.value
 }
 
 /// Runs a core command whose last argument is a file holding `body` (the core reads content from files).
 func core(_ arguments: [String], body: Data) async throws -> String {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-\(UUID().uuidString)")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-\(UUID().uuidString)")
     try body.write(to: url, options: .atomic)
     defer { try? FileManager.default.removeItem(at: url) }
     return try await core(arguments + [url.path])
@@ -304,7 +304,7 @@ func core(_ arguments: [String], body: Data) async throws -> String {
                 .filter { $0.deleted_at == nil && (ids?.contains($0.id) ?? true) }
             // One copy per stored file: the pages of a PDF share it.
             var copies: [String: URL] = [:]
-            let inkFile = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-ink-\(UUID().uuidString).json")
+            let inkFile = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-ink-\(UUID().uuidString).json")
             defer {
                 for url in copies.values { try? FileManager.default.removeItem(at: url) }
                 try? FileManager.default.removeItem(at: inkFile)
@@ -341,7 +341,7 @@ func core(_ arguments: [String], body: Data) async throws -> String {
         if page.storage_kind == "external", pdf || page.mime_type?.hasPrefix("image/") == true {
             let key = page.asset ?? "page-\(page.id)"
             if copies[key] == nil {
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-text-\(UUID().uuidString).\(pdf ? "pdf" : "asset")")
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-text-\(UUID().uuidString).\(pdf ? "pdf" : "asset")")
                 _ = try await core(["note-copy", "\(noteID)", "\(page.id)", url.path])
                 copies[key] = url
             }
@@ -359,7 +359,7 @@ func core(_ arguments: [String], body: Data) async throws -> String {
     func locate(_ query: String, on page: PageInfo, in noteID: Int64) async -> [CGRect] {
         struct Row: Decodable { let kind: String; let content: String }
         var copies: [String: URL] = [:]
-        let inkFile = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-ink-\(UUID().uuidString).json")
+        let inkFile = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-ink-\(UUID().uuidString).json")
         defer {
             for url in copies.values { try? FileManager.default.removeItem(at: url) }
             try? FileManager.default.removeItem(at: inkFile)
@@ -464,7 +464,7 @@ func core(_ arguments: [String], body: Data) async throws -> String {
                     imported.append(page)
                     _ = try await core(["block-sync", page], body: JSONEncoder().encode(rows.map { Write(id: nil, kind: $0.kind, content: $0.content) }))
                     for image in images {
-                        let file = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-hwpx-\(UUID().uuidString)-\(image.name)")
+                        let file = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-hwpx-\(UUID().uuidString)-\(image.name)")
                         try image.data.write(to: file, options: .atomic)
                         defer { try? FileManager.default.removeItem(at: file) }
                         imported.append(try await core(["note-append", "\(noteID)", file.path]))
@@ -496,7 +496,7 @@ func core(_ arguments: [String], body: Data) async throws -> String {
     private nonisolated func convertOfficeFile(_ url: URL) throws -> (URL, URL) {
         let soffice = URL(fileURLWithPath: "/Applications/LibreOffice.app/Contents/MacOS/soffice")
         guard FileManager.default.isExecutableFile(atPath: soffice.path) else { throw coreError("LibreOffice is required") }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-office-\(UUID().uuidString)", isDirectory: true)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-office-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let process = Process()
         process.executableURL = soffice
@@ -620,7 +620,7 @@ func core(_ arguments: [String], body: Data) async throws -> String {
         do {
             if let index = page.pdf_page {
                 // The stored file holds the whole PDF; write just this page.
-                let whole = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-export-\(UUID().uuidString).pdf")
+                let whole = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-export-\(UUID().uuidString).pdf")
                 defer { try? FileManager.default.removeItem(at: whole) }
                 _ = try await core(["note-copy", "\(noteID)", "\(page.id)", whole.path])
                 guard let document = PDFDocument(url: whole), let single = document.page(at: index)?.copy() as? PDFPage else {
@@ -632,7 +632,7 @@ func core(_ arguments: [String], body: Data) async throws -> String {
                 guard output.write(to: url) else { throw coreError("The page could not be saved") }
             } else if page.storage_kind == "external" {
                 if page.rotation != 0, page.mime_type?.hasPrefix("image/") == true {
-                    let source = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-export-\(UUID().uuidString)")
+                    let source = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-export-\(UUID().uuidString)")
                     defer { try? FileManager.default.removeItem(at: source) }
                     _ = try await core(["note-copy", "\(noteID)", "\(page.id)", source.path])
                     guard let image = NSImage(contentsOf: source), let tiff = rotatedPageImage(image, degrees: page.rotation).tiffRepresentation,
@@ -708,29 +708,13 @@ func core(_ arguments: [String], body: Data) async throws -> String {
 
     func exportManifest() async {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "peer-notes-manifest.json"
+        panel.nameFieldStringValue = "lapal-manifest.json"
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try Data(await core(["note-manifest"]).utf8).write(to: url, options: .atomic)
             status = String(localized: "Exported note metadata.")
         } catch { status = String(localized: "Export failed: \(error.localizedDescription)") }
-    }
-
-    func backup() async {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let folder = url.appendingPathComponent("PeerNotesBackup-\(formatter.string(from: Date()))-\(UUID().uuidString.prefix(8))", isDirectory: true)
-        do {
-            _ = try await core(["note-backup", folder.path])
-            status = String(localized: "Backed up notes and files to \(folder.lastPathComponent).")
-        } catch { status = String(localized: "Backup failed: \(error.localizedDescription)") }
     }
 
     /// The core stamps pages with the time they were added. Pages added while a recording is replayed count as
@@ -746,7 +730,7 @@ func core(_ arguments: [String], body: Data) async throws -> String {
     /// Follows `notes/mcp-edits.jsonl`, where the MCP server notes each page it changes, for as long as the app runs.
     /// An open page has to reload such an edit: its next save writes the blocks it holds and would undo it.
     func followAssistantEdits() async {
-        let path = (peerNotesDirectory as NSString).appendingPathComponent("notes/mcp-edits.jsonl")
+        let path = (lapalDirectory as NSString).appendingPathComponent("notes/mcp-edits.jsonl")
         var offset = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
         struct Edit: Decodable { let note: Int64?; let page: Int64?; let recording: String? }
         while !Task.isCancelled {
@@ -772,7 +756,7 @@ func core(_ arguments: [String], body: Data) async throws -> String {
 
     /// Splits the PDF into single-page files and appends each as a page. On failure, pages already added are removed.
     private func importPDFPages(_ url: URL, into noteID: Int64) async throws -> [String] {
-        let directory = peerNotesDirectory
+        let directory = lapalDirectory
         return try await Task.detached(priority: .userInitiated) {
             guard let document = PDFDocument(url: url), document.pageCount > 0 else { throw coreError("PDF could not be opened") }
             if document.isLocked { throw coreError("The PDF is password protected") }
@@ -840,7 +824,7 @@ func warmUpRecognizer() {
         ("가나 AB" as NSString).draw(at: NSPoint(x: 10, y: 20), withAttributes: [.font: NSFont.systemFont(ofSize: 36)])
         return true
     }
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("peer-notes-warm-up-\(UUID().uuidString).png")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lapal-warm-up-\(UUID().uuidString).png")
     defer { try? FileManager.default.removeItem(at: url) }
     guard let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
           (try? png.write(to: url)) != nil else { return }
@@ -942,11 +926,11 @@ func locate(_ query: String, fileAt url: URL?, pdf: Bool, page index: Int, ink: 
 }
 
 func coreError(_ message: String) -> NSError {
-    NSError(domain: "PeerNotes", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    NSError(domain: "Lapal", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
 
 private func storageUsage() -> Int64 {
-    let root = URL(fileURLWithPath: peerNotesDirectory, isDirectory: true)
+    let root = URL(fileURLWithPath: lapalDirectory, isDirectory: true)
     guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles]) else { return 0 }
     var total: Int64 = 0
     for case let url as URL in files {
@@ -960,7 +944,7 @@ private struct SidebarNoteDrag: Codable, Transferable {
     let ids: [Int64]
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "com.peernotes.mac.sidebar-notes", conformingTo: .data))
+        CodableRepresentation(contentType: UTType(exportedAs: "com.lapal.mac.sidebar-notes", conformingTo: .data))
     }
 }
 
@@ -1177,6 +1161,7 @@ struct RootView: View {
         .task { await recording.followAssistantCommands() }
         .task { await ExamServer.followNewExams() }
         .task { StudyPreparation.shared.start() }
+        .task { await BackupManager.shared.followDaily(recording: recording) }
         .task { await AppUpdater.shared.offerAtLaunch { openWindow(id: "update") } }
         .task {
             BrowserHub.shared.openWindow = openWindow

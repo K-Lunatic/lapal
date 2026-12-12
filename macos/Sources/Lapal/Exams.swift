@@ -158,7 +158,7 @@ struct ExamsList: View {
     /// the app's chat or any other assistant, for as long as the app runs. Requests older than ten minutes are
     /// dropped: the app was closed then, and the exam waits under the note's 시험 menu.
     static func followNewExams() async {
-        let folder = URL(fileURLWithPath: peerNotesDirectory).appendingPathComponent("notes/mcp-exam-opens", isDirectory: true)
+        let folder = URL(fileURLWithPath: lapalDirectory).appendingPathComponent("notes/mcp-exam-opens", isDirectory: true)
         struct Request: Decodable { let examId: String; let created_ms: Int64 }
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(1))
@@ -179,7 +179,7 @@ struct ExamsList: View {
         examServer?.terminate()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launcher.python)
-        // --no-open: Turtleneck serves the exam and prints its local address, which opens in a Twill window.
+        // --no-open: Turtleneck serves the exam and prints its local address, which opens in a Lapal window.
         process.arguments = [launcher.script] + exam.open + ["--no-open"]
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONPATH"] = launcher.pythonPath
@@ -207,7 +207,7 @@ struct ExamsList: View {
     }
 }
 
-/// An exam page from Turtleneck's local server, in its own Twill window rather than the browser.
+/// An exam page from Turtleneck's local server, in its own Lapal window rather than the browser.
 @MainActor enum ExamWindow {
     private static var window: NSWindow?
 
@@ -268,7 +268,7 @@ struct Exam: Decodable, Identifiable {
     let status: String
     let score: Double?
     let open: [String]
-    /// The Twill note it was made from, if any.
+    /// The Lapal note it was made from, if any.
     let noteId: Int64?
 
     var id: String { examId }

@@ -1,4 +1,4 @@
-# Twill 보안 기준
+# Lapal 보안 기준
 
 보안은 기능보다 뒤에 오는 부가 옵션이 아니라 저장·동기화·복구 전체의 기본 조건이다.
 
@@ -17,7 +17,7 @@
 
 2026년 12월 초 확산된 “AI 연구소가 RSA-2048을 깼다”는 주장은 공개된 재현 증거나 실용 공격으로 확인된 상태가 아니다. 공개된 보안 논의의 핵심은 AI가 암호분석 연구를 빠르게 만들 수 있다는 점과 양자내성암호(PQC) 전환을 서두르자는 점이다. [Anthropic 공동 성명](https://www.anthropic.com/news/joint-statement-post-quantum-cryptography)도 RSA-2048 해독 발표가 아니라 NIST PQC 표준 전환을 지지하는 내용이다. 보도된 주장에 대해서는 [Reuters 보도](https://www.reuters.com/business/media-telecom/german-cybersecurity-agency-examines-claim-rsa-2048-encryption-was-cracked-2026-11-30/)처럼 공개 검증과 증거를 기준으로 판단한다.
 
-Twill은 현재 코드에서 RSA를 데이터 암호화나 P2P 키 교환에 직접 사용하지 않는다. 따라서 대응은 RSA를 더 크게 고르는 것이 아니라 다음 순서여야 한다.
+Lapal은 현재 코드에서 RSA를 데이터 암호화나 P2P 키 교환에 직접 사용하지 않는다. 따라서 대응은 RSA를 더 크게 고르는 것이 아니라 다음 순서여야 한다.
 
 1. 로컬 본문·자산은 표준 AEAD로 암호화하고 키는 macOS Keychain/OS 보안 저장소에 둔다.
 2. 기기 연결은 현재 TLS 1.3·fingerprint 검증을 유지하되, 향후 X25519와 NIST PQC 키 교환을 혼합할 수 있는 crypto-agility 경계를 둔다.

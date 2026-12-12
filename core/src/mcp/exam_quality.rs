@@ -1,4 +1,4 @@
-//! Policy checks specific to the Twill exam workflow. The runner still validates
+//! Policy checks specific to the Lapal exam workflow. The runner still validates
 //! the question schema, the answer format and whether the evidence occurs in the source.
 
 use serde_json::{json, Value};

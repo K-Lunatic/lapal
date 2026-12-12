@@ -1,4 +1,4 @@
-//! The AI's hands in Twill's own browser tabs. Each tool leaves a command in `notes/mcp-browser-commands`
+//! The AI's hands in Lapal's own browser tabs. Each tool leaves a command in `notes/mcp-browser-commands`
 //! for the running app (BrowserHub in Browser.swift) and waits for its answer, as control_recording does.
 //! The app refuses TLS pages (Turtleneck is the way to TLS data) and password fields.
 
@@ -9,11 +9,11 @@ use std::{fs, path::Path};
 
 pub(crate) fn tools() -> Vec<Value> {
     let tab = json!({"type": "string", "description": "tab id from browser_tabs or browser_open"});
-    let rule = " Only the Twill app's own browser tabs (the student sees every step). Not for TLS/Moodle data: use the Turtleneck tools.";
+    let rule = " Only the Lapal app's own browser tabs (the student sees every step). Not for TLS/Moodle data: use the Turtleneck tools.";
     vec![
-        json!({"name": "browser_tabs", "description": format!("Lists the open browser tabs in Twill: id, title, address.{rule}"),
+        json!({"name": "browser_tabs", "description": format!("Lists the open browser tabs in Lapal: id, title, address.{rule}"),
             "inputSchema": {"type": "object", "properties": {}}}),
-        json!({"name": "browser_open", "description": format!("Opens a web address (or search words) in a new Twill browser tab and waits for it to load.{rule}"),
+        json!({"name": "browser_open", "description": format!("Opens a web address (or search words) in a new Lapal browser tab and waits for it to load.{rule}"),
             "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}, "new_window": {"type": "boolean"}}, "required": ["url"]}}),
         json!({"name": "browser_read", "description": format!("Returns a tab's title, address and visible text (up to 30,000 characters).{rule}"),
             "inputSchema": {"type": "object", "properties": {"tab": tab}, "required": ["tab"]}}),
@@ -59,5 +59,5 @@ pub(crate) fn call(dir: &Path, name: &str, args: &Value) -> Result<Value> {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     let _ = fs::remove_file(&request);
-    bail!("Twill did not answer within 30 seconds; it must be open to use its browser")
+    bail!("Lapal did not answer within 30 seconds; it must be open to use its browser")
 }

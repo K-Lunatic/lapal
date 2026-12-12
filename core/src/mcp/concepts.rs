@@ -1,7 +1,7 @@
 //! A repository's concepts, kept apart by where their weight comes from:
 //! - from the material: Turtleneck's analysis (importance from the files, weakness from past answers, explanation and
 //!   quotes), read through its runner;
-//! - from the professor: concepts an AI drew out of what the professor stressed (lecture moments Twill caught live,
+//! - from the professor: concepts an AI drew out of what the professor stressed (lecture moments Lapal caught live,
 //!   Turtleneck's saved class notes), saved here with their evidence.
 //! Plus the user's understanding of each concept, and links between concepts with weights, drawn as a graph.
 //! Kept in `concepts/<repository>.json` in the data folder.
@@ -131,7 +131,7 @@ pub fn overview(dir: &Path, store: &NoteStore, repo: i64) -> Result<Value> {
         Ok(found) => (found["concepts"].clone(), found["analyses"].clone(), found["notes"].clone(), Value::Null),
         Err(error) => (json!([]), json!([]), json!([]), json!(format!("{error:#}"))),
     };
-    // What the professor stressed, as Twill heard it live: markers in recordings of this repository's notes.
+    // What the professor stressed, as Lapal heard it live: markers in recordings of this repository's notes.
     let notes: HashSet<i64> = repository::descendants(store, repo)?.into_iter().chain([repo]).collect();
     let titles: std::collections::HashMap<i64, String> = store.list_notes()?.into_iter().map(|n| (n.id, n.title)).collect();
     let mut moments = Vec::new();

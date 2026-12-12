@@ -1,10 +1,12 @@
-# Twill
+# Lapal
 
 [English](README.en.md)
 
-**필기 · 녹음 · AI를 한 노트에 엮는 macOS 학습 노트**
+**필기 · 녹음 · AI를 한 노트에 담는 macOS 학습 친구**
 
-Twill은 강의를 들으며 쓴 필기, 녹음과 전사, 강의 자료를 한 노트 안에 엮고, 그 위에서 AI가 함께 공부하도록 돕는 앱입니다. 모든 노트와 녹음은 이 Mac에 저장되며, 계정이나 운영 서버가 없습니다.
+Lapal = **Lapel**(옷깃에 꽂아 강의를 담는 라펠 마이크) + **Pal**(함께 공부하는 친구).
+
+Lapal은 강의를 들으며 쓴 필기, 녹음과 전사, 강의 자료를 한 노트 안에 엮고, 그 위에서 AI가 함께 공부하도록 돕는 앱입니다. 모든 노트와 녹음은 이 Mac에 저장되며, 계정이나 운영 서버가 없습니다.
 
 ## 할 수 있는 것
 
@@ -18,17 +20,23 @@ Twill은 강의를 들으며 쓴 필기, 녹음과 전사, 강의 자료를 한 
 
 ## 설치
 
-[Releases](../../releases)에서 `Twill-<버전>.dmg`를 받아 열고, Twill을 Applications 폴더로 끌어다 놓으세요.
+[Releases](../../releases)에서 `Lapal-<버전>.dmg`를 받아 열고, Lapal을 Applications 폴더로 끌어다 놓으세요.
 
-아직 Apple 공증을 받지 않은 빌드라 처음 열 때 경고가 뜰 수 있어요. Finder에서 Twill을 우클릭하고 **열기**를 누르면 됩니다. 설치한 뒤에는 앱 메뉴의 **업데이트 확인…**으로 새 버전을 받을 수 있어요. 업데이트는 배포용 서명이 맞을 때만 설치됩니다.
+아직 Apple 공증을 받지 않은 빌드라 처음 열 때 경고가 뜰 수 있어요. Finder에서 Lapal을 우클릭하고 **열기**를 누르면 됩니다. 설치한 뒤에는 앱 메뉴의 **업데이트 확인…**으로 새 버전을 받을 수 있어요. 업데이트는 배포용 서명이 맞을 때만 설치됩니다.
+
+## 후원과 먼저 쓰기
+
+Lapal의 모든 기능은 무료이고, 앞으로도 무료로 공개됩니다. [GitHub Sponsors](https://github.com/sponsors/K-Lunatic)로 후원하시면 새 기능을 **약 8주 먼저** 쓰는 Supporter 빌드를 받을 수 있어요. 8주가 지나면 같은 기능이 이 저장소에 MIT로 공개됩니다. 이미 무료로 낸 기능을 유료로 바꾸지 않습니다.
+
+앱 메뉴의 **업데이트 확인…**에서 **Supporter 빌드 보기**를 켜면 새 Supporter 빌드가 나왔을 때 알려줍니다.
 
 ## 직접 빌드
 
 macOS 26 SDK, Rust, Swift 명령행 도구가 필요합니다.
 
 ```sh
-bash macos/build-app.sh          # macos/build/Twill.app
-bash macos/package.sh            # macos/dist/Twill-<버전>.dmg, .pkg
+bash macos/build-app.sh          # macos/build/Lapal.app
+bash macos/package.sh            # macos/dist/Lapal-<버전>.dmg, .pkg
 ```
 
 테스트:
@@ -42,7 +50,7 @@ bash macos/checks/run.sh
 
 ## 개인정보
 
-- 노트, 녹음, 전사, 시험 기록은 `~/Library/Application Support/PeerNotes`에만 저장됩니다.
+- 노트, 녹음, 전사, 시험 기록은 `~/Library/Application Support/Lapal`에만 저장됩니다.
 - AI에 노트 내용을 보내는 것은 사용자가 AI 패널이나 외부 AI 도구를 직접 쓸 때뿐입니다.
 - 강의 자료와 녹음 원본은 이 저장소에 넣지 않습니다.
 
