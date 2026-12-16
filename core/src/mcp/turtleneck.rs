@@ -6,11 +6,15 @@
 pub mod prep;
 mod scope;
 pub mod permission;
+mod share;
+pub mod material;
+pub mod grade;
 use super::exam_quality;
 use crate::notes::NoteStore;
 use anyhow::{anyhow, bail, Result};
 use rusqlite::{Connection, OpenFlags};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use super::now_ms;
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
@@ -23,15 +27,15 @@ pub(crate) fn tools() -> Vec<Value> {
     vec![
         json!({"name": "import_to_turtleneck", "description": "Puts a note (typed text, page text, handwriting text, timed recording transcripts) into Turtleneck's source library, through Turtleneck's runner. Only with the user's consent to store and study it. For a repository's exam, give the repository as note_id and the notes in the exam's scope as note_ids: they become one document, studied in the repository's conversation (so its exams show on the repository), with the repository's course. Returns the documentId and the conversation; then make an exam with turtleneck_study on the same note_id. For the full prepared repository pass all active descendant ids. Reuse analysis by default (no rebuildAnalysis).",
             "inputSchema": {"type": "object", "properties": {"note_id": id, "note_ids": {"type": "array", "items": id, "description": "Repository exams: the notes inside it to cover"}, "consent": {"type": "boolean", "description": "True only when the user agreed to store this note in Turtleneck and study from it"}, "course_id": {"type": "string", "description": "A Turtleneck course ID verified in this profile, or omit"}}, "required": ["note_id", "consent"]}}),
-        json!({"name": "turtleneck_study", "description": "Sends one Turtleneck study event (its study contract: request, extract_batch, generate, accept, grade_batch, status, shuffle_exam…) in the note's own Turtleneck conversation. Start with {\"action\":\"request\",\"selection\":{\"sourceDocumentId\":\"<from import_to_turtleneck>\"},\"settings\":{\"mode\":\"quiz\",\"count\":20}} and follow what it returns (hostOnly is for you, never shown to the user). The student sits the exam from the note's 시험 menu in Lapal.",
+        json!({"name": "turtleneck_study", "description": "Sends one Turtleneck study event (its study contract: request, extract_batch, generate, accept, grade_batch, status, shuffle_exam…) in the note's own Turtleneck conversation. Start with {\"action\":\"request\",\"selection\":{\"sourceDocumentId\":\"<from import_to_turtleneck>\"},\"settings\":{\"mode\":\"quiz\",\"count\":20}} and follow what it returns (hostOnly is for you, never shown to the user). For graph/tree/flow questions, use a source-grounded visual.kind=mermaid block (graph TD or flowchart LR) or a real material image; never use a placeholder. The student sits the exam from the note's 시험 menu in Lapal.",
             "inputSchema": {"type": "object", "properties": {"note_id": id, "event": {"type": "object"}}, "required": ["note_id", "event"]}}),
         json!({"name": "list_note_exams", "description": "Lists Turtleneck exams made from a note: title, questions, status and score.",
             "inputSchema": {"type": "object", "properties": {"note_id": id}, "required": ["note_id"]}}),
         json!({"name": "list_turtleneck_exams", "description": "Lists every exam saved in Turtleneck (from any chat or note), newest first: title, questions, status, score, and the note it was made from if any.",
             "inputSchema": {"type": "object", "properties": {}}}),
-        json!({"name": "list_tls_materials", "description": "Lists the TLS course files Turtleneck knows (PDF, slides, documents, images): id, course, title, and status. Files already downloaded have a localPath; others can still be imported, which downloads them through Turtleneck after its permission checks. PROHIBITED files cannot be downloaded.",
+        json!({"name": "list_tls_materials", "description": "Lists the TLS course files Turtleneck knows (PDF, slides, documents, images): id, course, week (the course page's section, like \"9주차\"), title and status, in course and week order. When the user names a range (\"9주차부터\", the final-exam range, a chapter), import only the files in that range. If the request gives no range and would bring in many files, say which files you mean and ask first; never import a whole course on a vague request. Files already downloaded have a localPath; others can still be imported, which downloads them through Turtleneck after its permission checks. PROHIBITED files cannot be downloaded.",
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "Part of a course name, title or file name"}}}}),
-        json!({"name": "import_tls_material", "description": "Adds a TLS file's pages to a note: the end of note_id, or a new note titled after the file (inside parent_id if given). Downloads it through Turtleneck first if needed (one file, its permission checks; never for PROHIBITED files).",
+        json!({"name": "import_tls_material", "description": "Adds a TLS file's pages to a note: the end of note_id, or a new note titled after the file and its week (inside parent_id if given). Into a course repository, give parent_id (or its id): each file becomes its own note inside it, never pages of the repository itself. Downloads it through Turtleneck first if needed (one file, its permission checks; never for PROHIBITED files).",
             "inputSchema": {"type": "object", "properties": {"resource_id": {"type": "string", "description": "id from list_tls_materials, like tls-resource-123"}, "note_id": id, "parent_id": id}, "required": ["resource_id"]}}),
     ]
 }
@@ -49,10 +53,20 @@ pub(crate) fn call(dir: &Path, store: &mut NoteStore, name: &str, args: &Value) 
         "import_tls_material" => {
             let resource = super::string(args, "resource_id")?;
             let (path, title) = fetch(&resource)?;
-            let given = args.get("note_id").and_then(Value::as_i64);
+            // A repository holds its files as notes inside it, never in its own pages: asked to put a file into a
+            // repository, the file becomes its own note there, named with its week ("9주차 · 예외처리B").
+            let repositories = super::repository::list(dir, store)?;
+            let is_repository = |id: i64| repositories["repositories"].as_array().into_iter().flatten().any(|r| r["id"] == id);
+            let (given, parent) = match args.get("note_id").and_then(Value::as_i64) {
+                Some(note) if is_repository(note) => (None, Some(note)),
+                other => (other, args.get("parent_id").and_then(Value::as_i64)),
+            };
+            let week = materials().ok().and_then(|all| all.into_iter().find(|m| m["id"] == resource.as_str())).and_then(|m| m["week"].as_str().map(str::to_string));
+            let name = title.trim_end_matches(" 파일").trim_end_matches(".pdf").trim().to_string();
+            let named = match week { Some(week) => format!("{week} · {name}"), None => name };
             let note = match given {
                 Some(note) => note,
-                None => store.create_child_note(&title, args.get("parent_id").and_then(Value::as_i64))?,
+                None => store.create_child_note(&named, parent)?,
             };
             match super::more::call(dir, store, "import_file", &json!({"note_id": note, "path": path})) {
                 Ok(imported) => return Ok(json!({"note_id": note, "imported": imported})),
@@ -153,7 +167,7 @@ pub(crate) fn call(dir: &Path, store: &mut NoteStore, name: &str, args: &Value) 
     }
 }
 
-fn run_study(chat: &str, event: &Value) -> Result<Value> {
+pub(super) fn run_study(chat: &str, event: &Value) -> Result<Value> {
     let mut file = tempfile::Builder::new().suffix(".json").tempfile()?;
     serde_json::to_writer(file.as_file_mut(), event)?;
     let path = file.path().to_string_lossy();
@@ -225,7 +239,7 @@ pub fn all_exams() -> Result<Vec<Value>> {
     exam_rows(None)
 }
 
-fn exam_rows(only: Option<&str>) -> Result<Vec<Value>> {
+pub(super) fn exam_rows(only: Option<&str>) -> Result<Vec<Value>> {
     let path = data_dir().join("study-sessions.db");
     if !path.exists() {
         return Ok(Vec::new());
@@ -294,6 +308,104 @@ pub fn exam_mistakes(exam: &str) -> Result<Value> {
                "answer": text(&question["answer"]), "explanation": text(&question["explanation"])})
     }).collect();
     Ok(json!({"examId": exam, "title": title, "noteId": note_of(&chat), "answered": state["history"].as_array().map_or(0, Vec::len), "mistakes": mistakes}))
+}
+
+/// One question's answer and explanation, for "I don't know": the student sees them without submitting a guess, and
+/// the question stays unanswered (graded as no answer, so it comes back in review). Read only.
+pub fn exam_answer(exam: &str, question: &str) -> Result<Value> {
+    let db = Connection::open_with_flags(data_dir().join("study-sessions.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let state: String = db.query_row("SELECT state FROM study_sessions WHERE json_extract(state, '$.examId') = ?1 UNION ALL \
+        SELECT state FROM study_exams WHERE exam_id = ?1 LIMIT 1", [exam], |r| r.get(0))?;
+    let state: Value = serde_json::from_str(&state)?;
+    let q = state["questions"].as_array().into_iter().flatten().find(|q| q["id"] == question)
+        .ok_or_else(|| anyhow!("no question {question} in that exam"))?;
+    let text = |v: &Value| match v { Value::String(s) => s.clone(), Value::Null => String::new(), other => other.to_string() };
+    let mut answer = text(&q["answer"]);
+    if answer.is_empty() { answer = q["acceptedAnswers"].as_array().map(|a| a.iter().map(text).collect::<Vec<_>>().join(" / ")).unwrap_or_default(); }
+    Ok(json!({"answer": answer, "explanation": text(&q["explanation"])}))
+}
+
+/// Seconds since 1970 for Turtleneck's timestamps ("2026-12-11T06:04:18.114298+00:00", always UTC).
+fn utc_seconds(text: &str) -> Option<f64> {
+    let (date, rest) = text.split_once('T')?;
+    let rest = rest.strip_suffix("+00:00").or_else(|| rest.strip_suffix('Z'))?;
+    let day = super::deadlines::Day { year: date.get(0..4)?.parse().ok()?, month: date.get(5..7)?.parse().ok()?, day: date.get(8..10)?.parse().ok()? };
+    let mut parts = rest.split(':');
+    let (h, m, s): (f64, f64, f64) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    Some(day.unix_days() as f64 * 86400.0 + h * 3600.0 + m * 60.0 + s)
+}
+
+fn utc_text(seconds: f64) -> String {
+    let day = super::deadlines::Day::from_unix(seconds.floor() as i64, 0);
+    let within = seconds - day.unix_days() as f64 * 86400.0;
+    let whole = within.floor() as i64;
+    format!("{}T{:02}:{:02}:{:02}.{:06}+00:00", day.iso(), whole / 3600, whole / 60 % 60, whole % 60, ((within - whole as f64) * 1e6).round() as i64 % 1_000_000)
+}
+
+/// Turtleneck's exam clock is "now − startedAt", so time away counts against the student. Pausing writes down when
+/// (in Lapal's `exam-pauses.json`); the app stops the exam page first.
+pub fn pause_exam(dir: &Path, exam: &str) -> Result<()> {
+    let path = dir.join("exam-pauses.json");
+    let mut pauses: Map<String, Value> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    pauses.entry(exam.to_string()).or_insert(json!(now_ms()));
+    fs::write(&path, serde_json::to_vec(&pauses)?)?;
+    Ok(())
+}
+
+/// Exams paused and not resumed yet.
+pub fn paused_exams(dir: &Path) -> Vec<String> {
+    fs::read(dir.join("exam-pauses.json")).ok().and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok())
+        .map(|m| m.keys().cloned().collect()).unwrap_or_default()
+}
+
+/// The time an exam was paused, and a stretch with nothing done before it was opened again (more than ten minutes
+/// since the student last moved between questions), no longer counts: its start moves later by that much, in the live
+/// session and the saved exam alike. Only an exam still being answered changes; the exam page must not be running.
+pub fn resume_exam(dir: &Path, exam: &str) -> Result<Value> {
+    let path = dir.join("exam-pauses.json");
+    let mut pauses: Map<String, Value> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let paused_at = pauses.get(exam).and_then(Value::as_f64).map(|ms| ms / 1000.0);
+    let now = now_ms() as f64 / 1000.0;
+    let mut db = Connection::open(data_dir().join("study-sessions.db"))?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut shifted = 0.0;
+    for (table, key) in [("study_sessions", "conversation"), ("study_exams", "exam_id")] {
+        let rows: Vec<(String, String, String)> = {
+            let mut query = tx.prepare(&format!("SELECT user, {key}, state FROM {table} WHERE json_extract(state, '$.examId') = ?1"))?;
+            let found = query.query_map([exam], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            found
+        };
+        for (user, id, state) in rows {
+            let mut state: Value = serde_json::from_str(&state)?;
+            if state["phase"] != "question" { continue; }
+            let Some(started) = state["startedAt"].as_str().and_then(utc_seconds) else { continue };
+            let last = state["questionTimeline"].as_array().into_iter().flatten().filter_map(|t| t["at"].as_str().and_then(utc_seconds))
+                .fold(started, f64::max);
+            let away_from = paused_at.map(|p| p.max(last)).or_else(|| (now - last > 600.0).then_some(last));
+            let Some(from) = away_from else { continue };
+            let gap = (now - from).max(0.0);
+            if gap < 1.0 { continue; }
+            state["startedAt"] = json!(utc_text((started + gap).min(now)));
+            tx.execute(&format!("UPDATE {table} SET state = ?1 WHERE user = ?2 AND {key} = ?3"), rusqlite::params![state.to_string(), user, id])?;
+            shifted = gap;
+        }
+    }
+    tx.commit()?;
+    if pauses.remove(exam).is_some() { fs::write(&path, serde_json::to_vec(&pauses)?)?; }
+    Ok(json!({"examId": exam, "pausedSeconds": shifted.round()}))
+}
+
+/// The given exams as one HTML page to send to someone (see `share`), written to `out`. Read only.
+pub fn share_exams(exams: &[String], out: &Path) -> Result<Value> {
+    let db = Connection::open_with_flags(data_dir().join("study-sessions.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut pages = Vec::new();
+    for exam in exams {
+        let (title, state): (String, String) = db.query_row("SELECT title, state FROM study_exams WHERE exam_id = ?1", [exam], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let state: Value = serde_json::from_str(&state)?;
+        pages.push((title, state["questions"].as_array().cloned().unwrap_or_default()));
+    }
+    fs::write(out, share::page(&pages))?;
+    Ok(json!({"path": out, "exams": pages.len(), "questions": pages.iter().map(|(_, q)| q.len()).sum::<usize>()}))
 }
 
 /// Turtleneck has no way to delete an exam, so its rows go to Lapal's own `deleted-exams` folder (restorable)
@@ -462,12 +574,20 @@ pub fn feed() -> Result<Value> {
 
 /// One watched lecture's audio, through Turtleneck's lecture_audio.py (its completion, permission and format checks,
 /// one lecture at a time). Returns its result: status SAVED with localPath, or SKIPPED/FAILED with the reason.
-pub fn lecture_audio(id: &str) -> Result<Value> {
+pub fn lecture_audio(id: &str, not_for_attendance: bool) -> Result<Value> {
     if !id.strip_prefix("tls-lecture-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
         bail!("lecture id must look like tls-lecture-123");
     }
     let skill = skill_dir()?;
-    let output = Command::new(python()).arg(skill.join("scripts/lecture_audio.py")).args(["--lecture-id", id])
+    let script = skill.join("scripts/lecture_audio.py");
+    // A lecture the student confirmed is not counted for attendance, before viewing is complete: only through
+    // Turtleneck's own option (one lecture, its restriction checks), never around it.
+    if not_for_attendance && !fs::read_to_string(&script).unwrap_or_default().contains("--not-for-attendance") {
+        bail!("이 Mac의 터틀넥은 아직 출석과 무관한 강의 받기를 지원하지 않아요. 터틀넥을 업데이트한 뒤 다시 시도해 주세요.");
+    }
+    let mut args = vec!["--lecture-id", id];
+    if not_for_attendance { args.push("--not-for-attendance"); }
+    let output = Command::new(python()).arg(&script).args(&args)
         .env("PYTHONPATH", &skill).current_dir(&skill).output()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     // Progress lines come first; the result is the last line, JSON with secrets already redacted.
@@ -477,12 +597,113 @@ pub fn lecture_audio(id: &str) -> Result<Value> {
         .ok_or_else(|| anyhow!("{}", result["answer"].as_str().unwrap_or("Turtleneck found no such watched lecture")))
 }
 
+/// Downloads one explicitly selected TLS lecture without changing playback or attendance.
+/// The Python entry point repeats the current enrollment, activity and download-protection checks.
+pub fn lecture_media(id: &str, mode: &str) -> Result<Value> {
+    if !matches!(mode, "video" | "audio")
+        || !id
+            .strip_prefix("tls-lecture-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        bail!("강의 또는 저장 형식을 확인하지 못했어요.");
+    }
+    let skill = skill_dir()?;
+    let output = Command::new(python())
+        .args(["-B", "-c", include_str!("turtleneck/lecture_import.py"), id, mode])
+        .env("PYTHONPATH", &skill)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .current_dir(&skill)
+        .output()?;
+    let result: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
+        anyhow!(
+            "터틀넥 강의 가져오기를 실행하지 못했어요. {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    })?;
+    if !output.status.success() {
+        bail!("{}", result["error"].as_str().unwrap_or("강의를 가져오지 못했어요."));
+    }
+    Ok(result)
+}
+
 /// What Turtleneck has learned about a course, from its study records (where its exams live): concepts with
 /// importance, weakness, explanation and quotes; the analyses it saved per file; and the class notes it keeps
 /// (exam format, what the professor said). Read only.
-pub fn learning(course_id: &str, course_name: &str) -> Result<Value> {
+pub fn learning(dir: &Path, course_id: &str, course_name: &str) -> Result<Value> {
     let name = course_name.split(" (").next().unwrap_or(course_name);
-    let concepts = runner(&["study-insights", "--course", name, "--limit", "50"])?["data"]["concepts"].clone();
+    let mut concepts = runner(&["study-insights", "--course", name, "--limit", "50"])?["data"]["concepts"].clone();
+    // A course keeps append-only analysis history so old exam work remains
+    // recoverable. The concept screen can opt into a narrower active scope,
+    // written by the host after a deliberate re-analysis.
+    let active_scope = dir.join("concepts")
+        .join(format!("active-{}.json", course_id));
+    let mut active_records: Option<HashSet<String>> = None;
+    if let Ok(raw) = fs::read_to_string(active_scope) {
+        if let Ok(scope) = serde_json::from_str::<Value>(&raw) {
+            if let Some(records) = scope["recordIds"].as_array() {
+                let ids: HashSet<String> = records.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                if !ids.is_empty() {
+                    let mut current = Vec::new();
+                    for id in &ids {
+                        if let Ok(record) = runner(&["analysis-history", "--id", id]) {
+                            if record["data"]["courseId"].as_str().is_some_and(|value| value != course_id) {
+                                continue;
+                            }
+                            // Older concept analyses store a top-level `concepts` array.  The
+                            // preparation queue stores its clean exam analysis as `units` and
+                            // `candidates`; derive the same compact concept rows from that shape
+                            // so an active scope never falls back to stale course-wide material.
+                            let mut rows: Vec<Value> = record["data"]["data"]["concepts"]
+                                .as_array()
+                                .cloned()
+                                .unwrap_or_default();
+                            if rows.is_empty() {
+                                let mut by_name: HashMap<String, Value> = HashMap::new();
+                                let mut add = |item: &Value| {
+                                    let Some(name) = item["concept"].as_str().map(str::trim).filter(|v| !v.is_empty()) else { return; };
+                                    let entry = by_name.entry(name.to_string()).or_insert_with(|| json!({
+                                        "concept": name,
+                                        "explanation": item["explanation"].as_str().unwrap_or(""),
+                                        "evidence": []
+                                    }));
+                                    if entry["explanation"].as_str().is_none_or(str::is_empty) {
+                                        entry["explanation"] = item["explanation"].clone();
+                                    }
+                                    if let Some(evidence) = item["evidence"].as_array() {
+                                        let target = entry["evidence"].as_array_mut().unwrap();
+                                        for reference in evidence {
+                                            if !target.iter().any(|existing| existing == reference) {
+                                                target.push(reference.clone());
+                                            }
+                                        }
+                                    }
+                                };
+                                for unit in record["data"]["data"]["units"].as_array().into_iter().flatten() {
+                                    for item in unit["learning"].as_array().into_iter().flatten() { add(item); }
+                                }
+                                for item in record["data"]["data"]["candidates"].as_array().into_iter().flatten() { add(item); }
+                                rows = by_name.into_values().collect();
+                            }
+                            for concept in rows.iter() {
+                                let mut item = concept.clone();
+                                item["priority"] = json!(50);
+                                item["importance"] = json!(50);
+                                item["weakness"] = json!(0);
+                                item["status"] = json!("새 분석");
+                                item["learningMaterial"] = item["explanation"].clone();
+                                item["activeScope"] = json!(true);
+                                current.push(item);
+                            }
+                        }
+                    }
+                    if !current.is_empty() {
+                        concepts = Value::Array(current);
+                        active_records = Some(ids);
+                    }
+                }
+            }
+        }
+    }
     let mut analyses = Vec::new();
     let mut offset = 0;
     // shortcut: reads at most 10 pages (200 records) of history; enough for one term's course.
@@ -496,8 +717,24 @@ pub fn learning(course_id: &str, course_name: &str) -> Result<Value> {
             _ => break,
         }
     }
+    if let Some(active) = active_records {
+        analyses.retain(|record| record["id"].as_str().is_some_and(|id| active.contains(id)));
+    }
     let notes = runner(&["study-notes", "--course", name])?["notes"].clone();
     Ok(json!({"concepts": concepts, "analyses": analyses, "notes": notes}))
+}
+
+/// Returns the newest append-only analysis for a repository's bound course.
+/// The Mac app uses this after an automatic transcript pass to move the
+/// visible active scope forward without deleting older analysis history.
+pub fn latest_analysis(dir: &Path, repository_id: i64) -> Result<Value> {
+    let course_id = crate::mcp::repository::course_of(dir, repository_id)?
+        .ok_or_else(|| anyhow!("repository is not linked to a course"))?;
+    let page = runner(&["analysis-history", "--offset", "0", "--limit", "20"])?;
+    let record = page["data"]["records"].as_array().into_iter().flatten()
+        .find(|item| item["courseId"].as_str() == Some(course_id.as_str()))
+        .cloned().ok_or_else(|| anyhow!("no analysis exists for this course"))?;
+    Ok(json!({"id": record["recordId"], "courseId": course_id, "title": record["title"], "analyzedAt": record["analyzedAt"]}))
 }
 
 /// The courses of this term, as Turtleneck lists them (id, name), to bind a repository to one.
@@ -514,18 +751,27 @@ const IMPORTABLE: [&str; 11] = ["pdf", "png", "jpg", "jpeg", "pptx", "docx", "xl
 pub fn materials() -> Result<Vec<Value>> {
     let resources = account_runner(&["resources"])?;
     let context = account_runner(&["context"])?;
+    // The course page's section ("9주차") each file sits in: an activity's external id is the file's number.
+    let activities = account_runner(&["activities"]).unwrap_or_default();
+    let weeks: HashMap<String, String> = activities["data"].as_array().into_iter().flatten()
+        .filter_map(|a| Some((a["externalId"].as_str()?.to_string(), a["sectionName"].as_str()?.trim().to_string()))).collect();
     let courses: HashMap<&str, &str> = context["data"]["activeCourses"].as_array().into_iter().flatten()
         .filter_map(|c| Some((c["id"].as_str()?, c["name"].as_str()?))).collect();
-    Ok(resources["data"].as_array().into_iter().flatten().filter_map(|r| {
+    let mut found: Vec<Value> = resources["data"].as_array().into_iter().flatten().filter_map(|r| {
         let extension = r["extension"].as_str().unwrap_or("unknown").to_lowercase();
         if !IMPORTABLE.contains(&extension.as_str()) && !matches!(extension.as_str(), "mp4" | "webm") && r["downloadStatus"] != "PROHIBITED" {
             return None;
         }
         let course = r["courseId"].as_str().unwrap_or("");
         let local = r["localPath"].as_str().filter(|p| r["downloadStatus"] != "PROHIBITED" && Path::new(p).is_file());
-        Some(json!({"id": r["id"], "courseId": course, "course": courses.get(course).copied().unwrap_or(course),
+        let week = r["id"].as_str().and_then(|id| id.strip_prefix("tls-resource-")).and_then(|n| weeks.get(n)).cloned();
+        Some(json!({"id": r["id"], "courseId": course, "course": courses.get(course).copied().unwrap_or(course), "week": week,
             "title": r["title"], "fileName": r["fileName"], "extension": extension, "status": if r["restrictionStatus"]=="PROHIBITED" && local.is_some() { json!("APPROVED_COPY") } else if r["restrictionStatus"]=="PROHIBITED" { json!("PROHIBITED") } else { r["downloadStatus"].clone() }, "localPath": local}))
-    }).collect())
+    }).collect();
+    // Course, then week in teaching order ("2주차" before "10주차"; files outside a week last), then title.
+    let week_number = |m: &Value| m["week"].as_str().and_then(|w| w.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().ok()).unwrap_or(u32::MAX);
+    found.sort_by(|a, b| (a["course"].as_str(), week_number(a), a["title"].as_str()).cmp(&(b["course"].as_str(), week_number(b), b["title"].as_str())));
+    Ok(found)
 }
 
 /// The file of TLS resource `id` and its title, downloaded by Turtleneck's sync (its permission checks, one file) if
@@ -685,6 +931,30 @@ fn data_dir() -> PathBuf {
 }
 
 /// The installed Turtleneck skill: `LAPAL_TURTLENECK`, else the newest version in the Codex or Claude plugin cache.
+/// Runs Turtleneck's saved-secret commands (put-tls, forget-tls, list). The request, which may hold a
+/// password, goes only through the child's stdin; the reply carries no secret values.
+pub fn vault(command: &str, request: &str) -> Result<String> {
+    if !["put-tls", "forget-tls", "list"].contains(&command) {
+        bail!("unknown vault command");
+    }
+    let skill = skill_dir()?;
+    let script = skill.join("scripts/vault_cli.py");
+    if !script.is_file() {
+        bail!("This Turtleneck has no saved-account manager yet; update Turtleneck");
+    }
+    let mut child = Command::new(python()).arg(&script).arg(command).current_dir(&skill)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn()?;
+    std::io::Write::write_all(&mut child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?, request.as_bytes())?;
+    let output = child.wait_with_output()?;
+    let reply = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() {
+        let message = serde_json::from_str::<Value>(&reply).ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "Turtleneck could not do that".into());
+        bail!(message);
+    }
+    Ok(reply)
+}
+
 fn skill_dir() -> Result<PathBuf> {
     if let Some(dir) = env::var_os("LAPAL_TURTLENECK") {
         return Ok(PathBuf::from(dir));
@@ -736,6 +1006,15 @@ fn home() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turtleneck_times_read_and_write_back_the_same() {
+        let t = "2026-12-11T06:04:18.114298+00:00";
+        let seconds = utc_seconds(t).unwrap();
+        assert_eq!(utc_text(seconds), t);
+        assert_eq!(utc_text(seconds + 96325.0), "2026-12-12T08:49:43.114298+00:00");
+        assert!(utc_seconds("2026-12-11T06:04:18+09:00").is_none(), "only UTC, as Turtleneck writes it");
+    }
 
     #[test]
     fn a_turtleneck_missing_a_contracted_script_is_reported() {

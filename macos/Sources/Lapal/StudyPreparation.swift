@@ -49,6 +49,38 @@ import SwiftUI
         enqueue(id)
     }
 
+    /// A finished recording or imported lecture can belong to a child note of
+    /// a repository. Kick only that repository's queue immediately; partial
+    /// transcript saves do not call this, so a lecture is analyzed once when
+    /// its transcript closes.
+    func noteContentDidChange(_ noteID: Int64) {
+        Task {
+            guard let data = try? await core(["repository-list"]),
+                  let value = try? JSONSerialization.jsonObject(with: Data(data.utf8)) as? [String: Any],
+                  let repositories = value["repositories"] as? [[String: Any]] else { return }
+            for repository in repositories {
+                // JSONSerialization bridges integer values to NSNumber on some macOS
+                // releases, so an `as? Int64` cast can silently miss the repository.
+                // Normalize both repository and child-note ids before matching; a
+                // finished transcript must always wake the queue for its repository.
+                let id: Int64? = {
+                    if let value = repository["id"] as? Int64 { return value }
+                    if let value = repository["id"] as? NSNumber { return value.int64Value }
+                    return nil
+                }()
+                let inside = repository["notes"] as? [[String: Any]] ?? []
+                let containsNote = inside.contains { note in
+                    if let value = note["id"] as? Int64 { return value == noteID }
+                    if let value = note["id"] as? NSNumber { return value.int64Value == noteID }
+                    return false
+                }
+                guard let id, (id == noteID || containsNote) else { continue }
+                if jobs[id] != nil { enqueue(id, manual: true) }
+                break
+            }
+        }
+    }
+
     func pause(_ id: Int64) {
         jobs[id]?.paused = true
         status[id] = nil
@@ -187,6 +219,7 @@ import SwiftUI
             status[id] = String(localized: "No questions passed review. Add more source material and retry.")
             return
         }
+        await activateLatestScope(id, repository: job.repository)
         jobs[id]?.part = nil
         jobs[id]?.total = nil
         jobs[id]?.reviewed = true
@@ -194,11 +227,60 @@ import SwiftUI
         status[id] = nil
     }
 
+    /// Keep the concept screen on the newest append-only analysis. Older
+    /// records remain available for recovery, while the active scope advances
+    /// after every completed transcript/material pass.
+    private func activateLatestScope(_ id: Int64, repository: Bool) async {
+        guard repository,
+              let raw = try? await core(["latest-analysis", "\(id)"]),
+              let data = raw.data(using: .utf8),
+              let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let recordID = latest["id"] as? String,
+              let courseID = latest["courseId"] as? String, !recordID.isEmpty, !courseID.isEmpty else { return }
+        let folder = URL(fileURLWithPath: lapalDirectory).appendingPathComponent("concepts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appendingPathComponent("active-\(courseID).json")
+        let scope: [String: Any] = ["courseId": courseID, "recordIds": [recordID]]
+        guard let encoded = try? JSONSerialization.data(withJSONObject: scope, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? encoded.write(to: target, options: .atomic)
+    }
+
+    /// A batch carries independent source parts (Turtleneck: "각 SOURCE를 서로 독립된 분석 단위로 처리").
+    /// Asking for them in one prompt made the model write every part's result one after another; each part now
+    /// goes to its own adapter process at the same time and the results are joined into the batch reply.
+    /// This is not the measured-and-rejected 15+15 split of one question set: parts never share source text.
     private func analyze(_ batch: [String: Any], _ kind: AgentKind, _ account: String) async throws -> [String: Any] {
+        let requests = batch["requests"] as? [[String: Any]] ?? []
+        guard requests.count > 1, let batchID = batch["batchRequestId"] as? String else {
+            return try await analyzeOnce(batch, kind, account, shared: true)
+        }
+        // Started together; awaited in order so items keep the batch's request order.
+        let tasks = requests.enumerated().map { index, request in
+            var part = batch
+            part["requests"] = [request]
+            let sendable = JSONObject(value: part)
+            return Task { JSONObject(value: try await self.analyzeOnce(sendable.value, kind, account, shared: index == 0)) }
+        }
+        var replies: [JSONObject] = []
+        do {
+            for task in tasks { replies.append(try await task.value) }
+        } catch {
+            tasks.forEach { $0.cancel() }
+            throw error
+        }
+        let items = replies.flatMap { reply -> [[String: Any]] in
+            reply.value["items"] as? [[String: Any]] ?? (reply.value["requestId"] != nil ? [reply.value] : [])
+        }
+        return ["batchRequestId": batchID, "items": items]
+    }
+
+    /// One prompt to one adapter. `shared` reuses this job's adapter process; otherwise a temporary one is closed after.
+    private func analyzeOnce(_ batch: [String: Any], _ kind: AgentKind, _ account: String, shared: Bool) async throws -> [String: Any] {
         // Share the adapter process only within this job. Every batch gets an empty conversation.
-        let fresh = connection == nil
-        let client = try connection ?? AgentConnection(kind, environment: AgentHub.shared.environment(kind, account: account))
-        connection = client
+        let fresh = !shared || connection == nil
+        let client = try (shared ? connection : nil) ?? AgentConnection(kind, environment: AgentHub.shared.environment(kind, account: account))
+        if shared { connection = client }
+        defer { if !shared { client.close() } }
         let timeout = Task {
             try await Task.sleep(for: .seconds(600))
             client.close()
@@ -215,7 +297,7 @@ import SwiftUI
             }
         }
         if fresh { _ = try await client.initialize() }
-        let session = try await client.request("session/new", ["cwd": agentWorkspace.path, "mcpServers": []])
+        let session = try await client.request("session/new", ["cwd": agentWorkspace.path, "mcpServers": []], timeout: 60)
         guard let sid = session["sessionId"] as? String else { throw CancellationError() }
         currentSession = sid
         let data = try JSONSerialization.data(withJSONObject: batch)
@@ -228,10 +310,14 @@ import SwiftUI
         examples, never evidence. Check each answer. Prefer four choices with zero-based answerIndex. Never invent a diagram or repeat a
         learning objective to reach a count. Each request has its OWN settings.count maximum, never use examSettings.count.
         Use type "mcq" in types and questions. Include nonempty hint, rubric array, concept, explanation,
-        four options and zero-based answerIndex on every question. Omit importanceBySource and referenceIds. Supply shortageReason when necessary. No assembly or commentary.
+        four options and zero-based answerIndex on every question. For a graph/tree/flow question that genuinely
+        needs a visual, you may include visual {"kind":"mermaid","content":"graph TD or flowchart LR ..."}
+        using only nodes, edges, labels and weights present in the source. Use table for matrices. Never add a
+        placeholder or an unsupported diagram, and never use Mermaid for a definition that can be answered from text.
+        Omit importanceBySource and referenceIds. Supply shortageReason when necessary. No assembly or commentary.
         \(String(decoding: data, as: UTF8.self))
         """
-        let answer = try await client.request("session/prompt", ["sessionId": sid, "prompt": [["type": "text", "text": prompt]]])
+        let answer = try await client.request("session/prompt", ["sessionId": sid, "prompt": [["type": "text", "text": prompt]]], timeout: 300)
         guard answer["stopReason"] as? String == "end_turn", let start = text.firstIndex(of: "{"),
               let end = text.lastIndex(of: "}"), start < end,
               let reply = try JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any]
@@ -267,9 +353,9 @@ struct PreparationControls: View {
                         }.fixedSize().controlSize(.small)
                         Button("Make Exam") {
                             let n = min(count, requested)
-                            hub.pending[note] = repo
+                            hub.pending[note] = AgentPrompt.labeled(String(localized: "Make an exam: \(n) questions"), repo
                                 ? String(localized: "Make a Turtleneck exam using the saved analysis of this repository. Import all active descendant notes together with my consent, reuse the analysis, review the candidates and select up to \(n) distinct, grounded questions. Use easy difficulty, four choices and automatic types.")
-                                : String(localized: "Make a Turtleneck exam using the saved analysis of this note. Import the current note with my consent, reuse the analysis, review the candidates and select up to \(n) distinct, grounded questions. Use easy difficulty, four choices and automatic types.")
+                                : String(localized: "Make a Turtleneck exam using the saved analysis of this note. Import the current note with my consent, reuse the analysis, review the candidates and select up to \(n) distinct, grounded questions. Use easy difficulty, four choices and automatic types."))
                             UserDefaults.standard.set(true, forKey: "showingAgent")
                             dismiss()
                         }.disabled(hub.working[note] != nil || hub.pending[note] != nil)

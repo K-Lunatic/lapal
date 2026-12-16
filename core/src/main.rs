@@ -50,10 +50,10 @@ async fn main() -> Result<()> {
         "mcp" => lapal_core::mcp::run(&dir)?,
         "note-new" if args.len() == 4 || args.len() == 5 => {
             let parent = args.get(4).map(|value| value.parse()).transpose()?;
-            println!(
-                "{}",
-                NoteStore::open(&dir.join("notes"))?.create_child_note(&args[3], parent)?
-            );
+            let mut store = NoteStore::open(&dir.join("notes"))?;
+            let note = store.create_child_note(&args[3], parent)?;
+            if parent.is_some() { lapal_core::mcp::cards::sync(&dir.join("notes"), &mut store)?; }
+            println!("{note}");
         }
         "note-rename" if args.len() == 5 => {
             NoteStore::open(&dir.join("notes"))?.rename_note(args[3].parse()?, &args[4])?;
@@ -169,10 +169,14 @@ async fn main() -> Result<()> {
         }
         "note-mark-deleted" if args.len() == 5 => {
             let at = if args[4] == "none" { None } else { Some(args[4].parse()?) };
-            NoteStore::open(&dir.join("notes"))?.mark_note_deleted(args[3].parse()?, at)?;
+            let mut store = NoteStore::open(&dir.join("notes"))?;
+            store.mark_note_deleted(args[3].parse()?, at)?;
+            lapal_core::mcp::cards::sync(&dir.join("notes"), &mut store)?;
         }
         "note-trash-child" if args.len() == 6 => {
-            NoteStore::open(&dir.join("notes"))?.trash_child_note(args[3].parse()?, args[4].parse()?, args[5].parse()?)?;
+            let mut store = NoteStore::open(&dir.join("notes"))?;
+            store.trash_child_note(args[3].parse()?, args[4].parse()?, args[5].parse()?)?;
+            lapal_core::mcp::cards::sync(&dir.join("notes"), &mut store)?;
         }
         "note-delete" if args.len() == 4 => {
             NoteStore::open(&dir.join("notes"))?.delete_note(args[3].parse()?)?;
@@ -187,7 +191,9 @@ async fn main() -> Result<()> {
                 .chain(args[5..].iter())
                 .map(|id| id.parse())
                 .collect::<std::result::Result<Vec<i64>, _>>()?;
-            NoteStore::open(&dir.join("notes"))?.move_notes(&ids, parent)?;
+            let mut store = NoteStore::open(&dir.join("notes"))?;
+            store.move_notes(&ids, parent)?;
+            lapal_core::mcp::cards::sync(&dir.join("notes"), &mut store)?;
         }
         "note-search" if args.len() == 4 => {
             println!("{}", serde_json::to_string(&NoteStore::open(&dir.join("notes"))?.search_text(&args[3])?)?);
@@ -207,8 +213,11 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::json!({"assignments": lapal_core::mcp::turtleneck::assignments()?}));
         }
         "concepts" if args.len() == 4 => {
-            let store = NoteStore::open(&dir.join("notes"))?;
-            println!("{}", lapal_core::mcp::concepts::overview(&dir, &store, args[3].parse()?)?);
+            let mut store = NoteStore::open(&dir.join("notes"))?;
+            println!("{}", lapal_core::mcp::concepts::overview(&dir, &mut store, args[3].parse()?)?);
+        }
+        "latest-analysis" if args.len() == 4 => {
+            println!("{}", lapal_core::mcp::turtleneck::latest_analysis(&dir, args[3].parse()?)?);
         }
         "concept-level" if args.len() == 6 => {
             println!("{}", lapal_core::mcp::concepts::set_level(&dir, args[3].parse()?, &args[4], &args[5])?);
@@ -228,16 +237,53 @@ async fn main() -> Result<()> {
             let force = args.get(3).is_some_and(|a| a == "--force");
             println!("{}", serde_json::json!({"report": lapal_core::mcp::turtleneck::sync(force)?}));
         }
+        // Note sharing over Turtleneck's mesh: <my peer id> <note key>.
+        "mesh-diff" if args.len() == 5 => println!("{}", lapal_core::mesh_share::diff(&dir, &args[3], &args[4])?),
+        "mesh-apply" if args.len() == 5 => {
+            let payload: serde_json::Value = serde_json::from_reader(std::io::stdin().lock())?;
+            println!("{}", lapal_core::mesh_share::apply(&dir, &args[3], &args[4], &payload)?);
+        }
+        "mesh-shares" if args.len() == 3 => println!("{}", serde_json::to_string(&lapal_core::mesh_share::shared(&dir)?)?),
+        "turtleneck-vault" if args.len() == 4 => {
+            let mut request = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut request)?;
+            println!("{}", lapal_core::mcp::turtleneck::vault(&args[3], &request)?);
+        }
         "turtleneck-connect" if args.len() == 3 => {
             lapal_core::mcp::turtleneck::connect()?;
             println!("{}", serde_json::json!({"started": true}));
         }
+        "turtleneck-exam-answer" if args.len() == 5 => println!("{}", lapal_core::mcp::turtleneck::exam_answer(&args[3], &args[4])?),
+        "turtleneck-pause-exam" if args.len() == 4 => {
+            lapal_core::mcp::turtleneck::pause_exam(&dir, &args[3])?;
+            println!("{}", serde_json::json!({"paused": args[3]}));
+        }
+        "turtleneck-resume-exam" if args.len() == 4 => println!("{}", lapal_core::mcp::turtleneck::resume_exam(&dir, &args[3])?),
+        "turtleneck-paused-exams" if args.len() == 3 => {
+            println!("{}", serde_json::json!({"paused": lapal_core::mcp::turtleneck::paused_exams(&dir)}));
+        }
+        "turtleneck-share-exams" if args.len() >= 5 => {
+            // out.html exam-id…
+            println!("{}", lapal_core::mcp::turtleneck::share_exams(&args[4..], &PathBuf::from(&args[3]))?);
+        }
         "turtleneck-feed" if args.len() == 3 => println!("{}", lapal_core::mcp::turtleneck::feed()?),
-        "turtleneck-lecture-audio" if args.len() == 4 => println!("{}", lapal_core::mcp::turtleneck::lecture_audio(&args[3])?),
+        "turtleneck-lecture-audio" if args.len() == 4 || args.len() == 5 => {
+            let not_for_attendance = args.get(4).is_some_and(|a| a == "not-for-attendance");
+            println!("{}", lapal_core::mcp::turtleneck::lecture_audio(&args[3], not_for_attendance)?);
+        }
+        "turtleneck-lecture-media" if args.len() == 5 => println!("{}", lapal_core::mcp::turtleneck::lecture_media(&args[3], &args[4])?),
         "turtleneck-courses" if args.len() == 3 => {
             println!("{}", serde_json::json!({"courses": lapal_core::mcp::turtleneck::courses()?}));
         }
         "calendar-list" if args.len() == 3 => println!("{}", lapal_core::mcp::calendar::list(&dir)?),
+        "daily-report" if args.len() == 3 => println!("{}", lapal_core::mcp::calendar::report(&dir)?),
+        "recording-transcript-note" if args.len() == 4 => {
+            println!("{}", lapal_core::mcp::transcripts::save(&dir, &mut NoteStore::open(&dir.join("notes"))?, &args[3])?);
+        }
+        "notes-sync-cards" if args.len() == 3 => {
+            println!("{}", lapal_core::mcp::cards::sync(&dir.join("notes"), &mut NoteStore::open(&dir.join("notes"))?)?);
+        }
+        "calendar-scan" if args.len() == 3 => println!("{}", lapal_core::mcp::calendar::scan(&dir)?),
         "calendar-add" if args.len() == 6 || args.len() == 7 => {
             // title date(or first..last) time(or "") [detail]
             let (date, end) = args[4].split_once("..").map_or((args[4].as_str(), None), |(a, b)| (a, Some(b)));
@@ -276,6 +322,13 @@ async fn main() -> Result<()> {
             let launcher = turtleneck::launcher().unwrap_or(serde_json::Value::Null);
             println!("{}", serde_json::json!({"exams": exams, "launcher": launcher}));
         }
+        "turtleneck-material-exams" if args.len() == 4 => {
+            use lapal_core::mcp::turtleneck;
+            let exams = turtleneck::material::exams_for(&dir, &NoteStore::open(&dir.join("notes"))?, args[3].parse()?)?;
+            println!("{}", serde_json::json!({"exams": exams, "launcher": turtleneck::launcher().unwrap_or(serde_json::Value::Null)}));
+        }
+        "turtleneck-grade-exam" if args.len() == 4 => println!("{}", lapal_core::mcp::turtleneck::grade::grade(&dir, &args[3])?),
+        "turtleneck-retake-exam" if args.len() == 4 => println!("{}", lapal_core::mcp::turtleneck::material::retake(&args[3])?),
         "turtleneck-exam-mistakes" if args.len() == 4 => println!("{}", lapal_core::mcp::turtleneck::exam_mistakes(&args[3])?),
         "turtleneck-delete-exam" if args.len() == 4 => {
             lapal_core::mcp::turtleneck::delete_exam(&dir, &args[3])?;

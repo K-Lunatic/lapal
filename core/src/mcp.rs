@@ -12,6 +12,9 @@ mod ink;
 mod exam_quality;
 pub mod turtleneck;
 pub mod calendar;
+pub mod deadlines;
+pub mod cards;
+pub mod transcripts;
 pub mod repository;
 pub mod concepts;
 
@@ -62,6 +65,7 @@ fn handle(dir: &Path, message: &Value) -> Option<Value> {
                 Draw and type on pages with read_page_ink, draw_strokes and add_page_text. Control the running Mac recorder \
                 with control_recording; analyze lectures with list_recordings, search_recordings and read_transcript. \
                 Make Turtleneck exams from a note: import_to_turtleneck (with the user's consent), then turtleneck_study events; the student sits them from the note's Exams button and each new exam opens in the app by itself. \
+                Prefer direct MCP operations over screen automation: read and edit notes, pages, blocks, ink, recordings, transcripts, repositories and Turtleneck through their MCP tools without requesting a screenshot or accessibility tree. Use the visible UI only when the user asks for visual confirmation or when no direct MCP operation exists. For visible UI work, follow the durable action protocol: reacquire the current state immediately before an action, perform exactly one mutation, then verify the resulting state before continuing; never reuse stale element indexes after a UI update, rebuild, reload or capture error. Batch independent read-only calls, but serialize mutations. If a state read or capture fails, reacquire state once and retry only after confirming the app is stable. The browser_* tools return a post-action snapshot so a second blind read is normally unnecessary. \
                 Open, read and use web pages in the app's own browser tabs with browser_open, browser_read, browser_click and browser_fill (never TLS: use Turtleneck). Deleting a note or page puts it in \
                 Recently Deleted (restorable); delete_recording and permanent note deletion cannot be undone. \
                 Edits show in the open app within a second or two.",
@@ -119,14 +123,14 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "parent_id": {"type": "integer"}}, "required": ["title"]}},
         {"name": "rename_note", "description": "Renames a note.",
          "inputSchema": {"type": "object", "properties": {"note_id": {"type": "integer"}, "title": {"type": "string"}}, "required": ["note_id", "title"]}},
-    ]).as_array().unwrap().iter().cloned().chain(more::tools()).chain(ink::tools()).chain(turtleneck::tools()).chain(calendar::tools()).chain(repository::tools()).chain(concepts::tools()).chain(browser::tools()).collect()
+    ]).as_array().unwrap().iter().cloned().chain(more::tools()).chain(ink::tools()).chain(turtleneck::tools()).chain(calendar::tools()).chain(repository::tools()).chain(concepts::tools()).chain(browser::tools()).chain(transcripts::tools()).collect()
 }
 
 fn call(dir: &Path, name: &str, args: &Value) -> Result<Value> {
     let notes = &dir.join("notes");
     let mut store = NoteStore::open(notes)?;
     let deleted_too = flag(args, "include_deleted");
-    match name {
+    let result = match name {
         "list_notes" => Ok(Value::Array(store.list_notes()?.into_iter().filter(|note| deleted_too || note.deleted_at.is_none())
             .map(|note| {
                 let mut value = json!({"id": note.id, "title": note.title, "parent_id": note.parent_id, "pages": note.page_count});
@@ -262,8 +266,14 @@ fn call(dir: &Path, name: &str, args: &Value) -> Result<Value> {
         "list_repositories" | "set_repository" => repository::call(dir, &mut store, name, args),
         "browser_tabs" | "browser_open" | "browser_read" | "browser_click" | "browser_fill" | "browser_back" | "browser_close" => browser::call(dir, name, args),
         "list_calendar" | "add_calendar_event" | "remove_calendar_event" | "mark_assignment_handled" => calendar::call(dir, name, args),
+        "save_transcript_note" => transcripts::save(dir, &mut store, &string(args, "recording_id")?),
         _ => more::call(dir, &mut store, name, args),
+    }?;
+    // Notes inside notes show as cards in them, however they got there.
+    if matches!(name, "create_note" | "move_note" | "delete_note" | "restore_note" | "import_tls_material" | "add_subpage_card") {
+        cards::sync(notes, &mut store)?;
     }
+    Ok(result)
 }
 
 /// Pages the app shows, in order.

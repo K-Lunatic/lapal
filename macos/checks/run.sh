@@ -21,3 +21,8 @@ migration_dir="$(mktemp -d)"
 swiftc -o "$out-migration" ../Sources/Lapal/Migration.swift migration/main.swift
 "$out-migration" "$migration_dir"
 rm -rf "$migration_dir"
+# Keychain-backed, AES-GCM encrypted session metadata round-trip.
+session_dir="$(mktemp -d)"
+swiftc -parse-as-library -o "$out-session" ../Sources/Lapal/SessionVault.swift session/main.swift
+LAPAL_DATA_DIR="$session_dir/Lapal" "$out-session" "$session_dir/session"
+rm -rf "$session_dir"

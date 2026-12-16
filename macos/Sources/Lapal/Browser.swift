@@ -16,7 +16,14 @@ struct BrowserStart: Codable, Hashable {
 @MainActor enum WindowPlacement {
     static var tabHost: NSWindow?
 
-    static func asTab() { tabHost = NSApp.keyWindow }
+    static func asTab() {
+        // MCP/browser commands can arrive when AppKit has no key window. Prefer the
+        // visible main window so opening a URL becomes a native tab instead of a
+        // detached blank browser window.
+        tabHost = NSApp.keyWindow
+            ?? NSApp.mainWindow
+            ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain })
+    }
 
     fileprivate static func place(_ window: NSWindow) {
         window.tabbingIdentifier = "Lapal"
@@ -140,6 +147,29 @@ struct NoteWindow: View {
 
     func closed(_ id: String) { tabs[id] = nil }
 
+    /// A compact state snapshot used to make one browser mutation self-verifying.
+    /// The MCP client should not need a second blind read after every click/fill/back.
+    private func snapshot(_ tab: BrowserTab) async -> [String: Any] {
+        let text = (try? await tab.web.evaluateJavaScript("document.body ? document.body.innerText : ''")) as? String ?? ""
+        let excerpt = String(text.prefix(8_000))
+        return [
+            "title": tab.title,
+            "url": tab.url?.absoluteString ?? "",
+            "text": excerpt,
+            "truncated": text.count > excerpt.count,
+        ]
+    }
+
+    private func settle(_ tab: BrowserTab) async {
+        // A click can schedule navigation after JavaScript returns. Give WebKit a
+        // chance to flip `isLoading` before taking the post-action snapshot.
+        try? await Task.sleep(for: .milliseconds(250))
+        for _ in 0..<30 {
+            if !tab.loading { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     /// Opens a page in a new browser tab (in the front window) or window. Returns the new tab's id.
     @discardableResult func open(_ address: String, asTab: Bool) -> String {
         let start = BrowserStart(url: address)
@@ -195,7 +225,10 @@ struct NoteWindow: View {
                 try? await Task.sleep(for: .milliseconds(100))
                 if let tab = tabs[id], !tab.loading, tab.url != nil { break }
             }
-            return ["ok": true, "tab": id, "title": tabs[id]?.title ?? "", "url": tabs[id]?.url?.absoluteString ?? url.absoluteString]
+            if let tab = tabs[id] {
+                return ["ok": true, "tab": id, "state": await snapshot(tab)]
+            }
+            return ["ok": true, "tab": id, "title": "", "url": url.absoluteString]
         }
         guard let id = command["tab"] as? String, let tab = tabs[id] else { return ["ok": false, "error": "No such tab; list them with browser_tabs"] }
         if Self.offLimits(tab.url) { return ["ok": false, "error": "TLS pages are the student's; use the Turtleneck tools for TLS data"] }
@@ -206,22 +239,32 @@ struct NoteWindow: View {
             return ["ok": true, "title": tab.title, "url": tab.url?.absoluteString ?? "", "text": String(text.prefix(limit)), "truncated": text.count > limit]
         case "click":
             guard let target = command["text"] as? String, !target.isEmpty else { return ["ok": false, "error": "text is required"] }
+            let before = await snapshot(tab)
             let found = (try? await tab.web.callAsyncJavaScript(Self.clickScript, arguments: ["target": target], contentWorld: .defaultClient)) as? Bool ?? false
-            return found ? ["ok": true] : ["ok": false, "error": "Nothing clickable shows that text"]
+            guard found else { return ["ok": false, "error": "Nothing clickable shows that text", "before": before] }
+            await settle(tab)
+            return ["ok": true, "verified": true, "before": before, "after": await snapshot(tab)]
         case "fill":
             guard let field = command["field"] as? String, let value = command["value"] as? String else { return ["ok": false, "error": "field and value are required"] }
+            let before = await snapshot(tab)
             let outcome = (try? await tab.web.callAsyncJavaScript(Self.fillScript, arguments: ["field": field, "value": value], contentWorld: .defaultClient)) as? String ?? "missing"
             switch outcome {
-            case "ok": return ["ok": true]
+            case "ok":
+                await settle(tab)
+                return ["ok": true, "verified": true, "before": before, "after": await snapshot(tab)]
             case "password": return ["ok": false, "error": "Password fields are for the student to type"]
-            default: return ["ok": false, "error": "No field matches that label, placeholder or name"]
+            default: return ["ok": false, "error": "No field matches that label, placeholder or name", "before": before]
             }
         case "back":
+            let before = await snapshot(tab)
             tab.web.goBack()
-            return ["ok": true]
+            await settle(tab)
+            return ["ok": true, "verified": true, "before": before, "after": await snapshot(tab)]
         case "close":
+            let before = await snapshot(tab)
             NSApp.windows.first { $0.contentView?.firstSubview(of: WKWebView.self) === tab.web }?.close()
-            return ["ok": true]
+            closed(id)
+            return ["ok": true, "verified": true, "before": before, "remaining_tabs": tabs.values.map { ["tab": $0.id, "title": $0.title, "url": $0.url?.absoluteString ?? ""] }]
         default:
             return ["ok": false, "error": "Unknown browser action"]
         }
@@ -337,6 +380,7 @@ struct BrowserView: View {
             .alert("Couldn't add the page", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {} message: { Text(problem ?? "") }
             .joinsWindowTabs()
             .task { await library.reload() }
+            .id(start.id)
             .onDisappear { BrowserHub.shared.closed(start.id) }
     }
 

@@ -115,7 +115,7 @@ pub fn set_level(dir: &Path, repo: i64, concept: &str, level: &str) -> Result<Va
 }
 
 /// Everything the concept screen and an AI need, the two kinds of concept kept apart.
-pub fn overview(dir: &Path, store: &NoteStore, repo: i64) -> Result<Value> {
+pub fn overview(dir: &Path, store: &mut NoteStore, repo: i64) -> Result<Value> {
     let listing = repository::list(dir, store)?;
     let info = listing["repositories"].as_array().into_iter().flatten().find(|r| r["id"] == repo).cloned()
         .ok_or_else(|| anyhow!("note {repo} is not a repository"))?;
@@ -126,8 +126,8 @@ pub fn overview(dir: &Path, store: &NoteStore, repo: i64) -> Result<Value> {
         save(dir, repo, &saved)?;
     }
     // A repository without a course has no Turtleneck material; only what was saved here.
-    let found = if course_id.is_empty() { Err(anyhow!("This repository is not linked to a course.")) } else { turtleneck::learning(course_id, course_name) };
-    let (material, analyses, class_notes, problem) = match found {
+    let found = if course_id.is_empty() { Err(anyhow!("This repository is not linked to a course.")) } else { turtleneck::learning(dir, course_id, course_name) };
+    let (mut material, analyses, class_notes, problem) = match found {
         Ok(found) => (found["concepts"].clone(), found["analyses"].clone(), found["notes"].clone(), Value::Null),
         Err(error) => (json!([]), json!([]), json!([]), json!(format!("{error:#}"))),
     };
@@ -143,6 +143,67 @@ pub fn overview(dir: &Path, store: &NoteStore, repo: i64) -> Result<Value> {
                 moments.push(json!({"note": titles.get(&note), "noteId": note, "recording": recording["id"], "seconds": marker["seconds"], "text": text}));
             }
         }
+    }
+    // Turtleneck's material concepts come from every analysis of the course (the midterm's too). One is in the notes
+    // now when a quote it rests on is in their text; the professor's are out when they rest on a midterm report.
+    let squash = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let mut corpus = String::new();
+    for id in &notes {
+        for section in more::note_sections(dir, store, *id, "").unwrap_or_default() {
+            corpus.push_str(&squash(section["text"].as_str().unwrap_or("")));
+        }
+    }
+    let active_scope = material.as_array().into_iter().flatten().any(|concept| concept["activeScope"] == true);
+    if active_scope {
+        // The active re-analysis is the visible study set. Keep professor
+        // emphasis only when its evidence is actually present in this scope;
+        // this lets transcript cues such as “직접 해 보세요” survive while
+        // preventing older midterm-only markers from leaking back in.
+        if let Some(items) = saved["professor"].as_array_mut() {
+            items.retain(|concept| {
+                !concept["evidence"].as_array().into_iter().flatten().any(|e| {
+                    e["source"].as_str().is_some_and(|t| t.contains("중간고사"))
+                        || e["location"].as_str().is_some_and(|t| t.contains("중간고사"))
+                        || e["quote"].as_str().is_some_and(|t| {
+                            let normalized = squash(t);
+                            normalized.len() >= 4 && corpus.contains(&normalized)
+                        }) == false
+                })
+            });
+        }
+        // Every completed transcript is also a lightweight emphasis stream. If
+        // a material concept cites a recording section containing an explicit
+        // cue (시험/출제/직접 해보기/과제/중요), expose that concept as a
+        // professor emphasis immediately; the next full AI pass can refine it.
+        let cues = ["시험", "출제", "직접", "해보", "해 보", "과제", "꼭", "중요", "기억", "혼자"];
+        let existing: HashSet<String> = saved["professor"].as_array().into_iter().flatten()
+            .filter_map(|item| item["name"].as_str().map(str::to_string)).collect();
+        let mut automatic = Vec::new();
+        for concept in material.as_array().into_iter().flatten() {
+            let Some(name) = concept["concept"].as_str().filter(|v| !v.trim().is_empty()) else { continue; };
+            if existing.contains(name) { continue; }
+            let evidence = concept["evidence"].as_array().into_iter().flatten().find_map(|reference| {
+                let location = reference["location"].as_str().unwrap_or("");
+                let quote = reference["quote"].as_str().unwrap_or("");
+                (location.starts_with("녹음 ") && cues.iter().any(|cue| quote.contains(cue))).then(|| json!({
+                    "source": "교수 녹음 전사", "location": location, "quote": quote
+                }))
+            });
+            if let Some(evidence) = evidence {
+                automatic.push(json!({"name": name, "why": "강의 전사에서 교수님의 시험·실습·중요도 강조 신호가 확인됨", "weight": 3, "evidence": [evidence]}));
+            }
+        }
+        if let Some(items) = saved["professor"].as_array_mut() { items.extend(automatic); }
+    }
+    for concept in material.as_array_mut().into_iter().flatten() {
+        let here = concept["evidence"].as_array().into_iter().flatten()
+            .filter_map(|e| e["quote"].as_str()).map(squash).any(|q| q.chars().count() >= 4 && corpus.contains(&q));
+        concept["inNotes"] = json!(active_scope || here);
+    }
+    for concept in saved["professor"].as_array_mut().into_iter().flatten() {
+        let midterm = concept["evidence"].as_array().into_iter().flatten()
+            .any(|e| ["source", "location", "quote"].iter().any(|k| e[*k].as_str().is_some_and(|t| t.contains("중간고사"))));
+        concept["inNotes"] = json!(!midterm);
     }
     let names: Vec<String> = material.as_array().into_iter().flatten().filter_map(|c| c["concept"].as_str().map(str::to_string))
         .chain(saved["professor"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str().map(str::to_string)))

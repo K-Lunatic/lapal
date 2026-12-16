@@ -4,6 +4,7 @@
 use super::{blank_page, flag, int, log_edit, log_line, now_ms, read_page, rewrite, shown_pages, string, swift_now, SWIFT_EPOCH};
 use crate::notes::NoteStore;
 use anyhow::{anyhow, bail, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Map, Value};
 use std::{
     fs,
@@ -67,6 +68,8 @@ pub fn tools() -> Vec<Value> {
          "inputSchema":{"type":"object","properties":{"recording_id":recording,"seconds":{"type":"number"},"note":{"type":"string"}},"required":["recording_id","seconds","note"]}},
         {"name": "add_transcript_lines", "description": "Append locally supplied timed transcript lines to a finished recording; does not perform recognition.",
          "inputSchema":{"type":"object","properties":{"recording_id":recording,"lines":{"type":"array","items":{"type":"object","properties":{"start":{"type":"number"},"end":{"type":"number"},"text":{"type":"string"}},"required":["start","end","text"]},"minItems":1}},"required":["recording_id","lines"]}},
+        {"name": "correct_transcript", "description": "Correct existing transcript lines after checking the audio/context. Keeps timestamps, records a revision, and streams the edit into the app.",
+         "inputSchema":{"type":"object","properties":{"recording_id":recording,"lines":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer"},"text":{"type":"string"}},"required":["index","text"]},"minItems":1}},"required":["recording_id","lines"]}},
         {"name": "search_recordings", "description": "Transcript lines across all recordings that contain the query (case ignored).",
          "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
         {"name": "move_recording", "description": "Attaches a recording to another note (its pages replay with it), or to none when note_id is left out.",
@@ -248,10 +251,15 @@ pub fn call(dir: &Path, store: &mut NoteStore, name: &str, args: &Value) -> Resu
             let to = args.get("to").and_then(Value::as_f64).unwrap_or(f64::MAX);
             let offset = local_offset();
             let started = info.get("startedAt").and_then(Value::as_f64).unwrap_or(0.0) + SWIFT_EPOCH;
-            let lines: Vec<Value> = transcript(&info).into_iter()
-                .filter(|(start, end, _)| *end >= from && *start <= to)
-                .map(|(start, end, text)| json!({"start": start, "end": end, "clock": clock(started + start, offset), "text": text}))
-                .collect();
+            let lines: Vec<Value> = info.get("transcript").and_then(Value::as_array).into_iter().flatten()
+                .enumerate()
+                .filter_map(|(index, line)| {
+                    let start = line.get("start").and_then(Value::as_f64)?;
+                    let end = line.get("end").and_then(Value::as_f64).unwrap_or(start);
+                    let text = line.get("text").and_then(Value::as_str)?;
+                    (end >= from && start <= to).then(|| json!({"index": index, "start": start, "end": end,
+                        "clock": clock(started + start, offset), "text": text, "revision": line.get("revision").and_then(Value::as_i64).unwrap_or(1)}))
+                }).collect();
             let mut value = summary(dir, &info, offset);
             value.as_object_mut().map(|o| o.remove("started"));
             value["lines"] = Value::Array(lines);
@@ -262,7 +270,7 @@ pub fn call(dir: &Path, store: &mut NoteStore, name: &str, args: &Value) -> Resu
             Ok(info)
         }
         "control_recording" => control_recording(dir,store,args),
-        "add_recording_marker" | "add_transcript_lines" => {
+        "add_recording_marker" | "add_transcript_lines" | "correct_transcript" => {
             let id = string(args,"recording_id")?.to_ascii_uppercase();
             let (path, mut info) = recording(dir,&id)?;
             if info.get("state").and_then(Value::as_str) == Some("recording") { bail!("recording {id} is still in progress"); }
@@ -274,6 +282,30 @@ pub fn call(dir: &Path, store: &mut NoteStore, name: &str, args: &Value) -> Resu
                 let markers = info.get_mut("markers").and_then(Value::as_array_mut).ok_or_else(||anyhow!("invalid recording markers"))?;
                 markers.push(json!({"seconds":seconds,"note":note}));
                 markers.sort_by(|a,b|a["seconds"].as_f64().partial_cmp(&b["seconds"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+            } else if name == "correct_transcript" {
+                let lines = args.get("lines").and_then(Value::as_array).ok_or_else(||anyhow!("lines array is required"))?;
+                if lines.is_empty() { bail!("supply at least 1 transcript correction"); }
+                let transcript = info.get_mut("transcript").and_then(Value::as_array_mut).ok_or_else(||anyhow!("invalid recording transcript"))?;
+                let mut changed = 0;
+                for line in lines {
+                    let index = line.get("index").and_then(Value::as_i64).ok_or_else(||anyhow!("index is required"))?;
+                    let text = line.get("text").and_then(Value::as_str).ok_or_else(||anyhow!("text is required"))?;
+                    if index < 0 || index as usize >= transcript.len() || text.trim().is_empty() || text.len() > 10_000 {
+                        bail!("transcript correction index or text is invalid");
+                    }
+                    let item = transcript[index as usize].as_object_mut().ok_or_else(||anyhow!("invalid transcript line"))?;
+                    item.insert("text".into(), json!(text));
+                    let revision = item.get("revision").and_then(Value::as_i64).unwrap_or(1) + 1;
+                    item.insert("revision".into(), json!(revision));
+                    item.insert("engine".into(), json!("llm-corrected"));
+                    changed += 1;
+                }
+                info["transcribed"] = json!(true);
+                let partial = path.with_extension("json.partial");
+                fs::write(&partial,serde_json::to_vec(&info)?)?;
+                fs::rename(&partial,&path)?;
+                log_line(notes,json!({"recording":id}))?;
+                return Ok(json!({"ok":true,"corrected":changed}));
             } else {
                 let lines = args.get("lines").and_then(Value::as_array).ok_or_else(||anyhow!("lines array is required"))?;
                 if lines.is_empty() || lines.len() > 1000 { bail!("supply 1–1000 transcript lines"); }
@@ -545,13 +577,43 @@ pub(super) fn note_sections(dir: &Path, store: &mut NoteStore, note: i64, prefix
     for (index,page) in shown_pages(store,note)?.iter().enumerate() {
         let content = read_page(store,note,index,page,true)?;
         let mut parts = Vec::new();
+        let mut images: Vec<Value> = Vec::new();
+        // Read embed rows directly as a fallback for older page readers whose
+        // normalized block payload omits media_asset.
+        for row in store.dump_blocks(page.id)? {
+            if row.kind != "embed" { continue; }
+            if let Ok(body) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&STANDARD.decode(&row.content)?)) {
+                if let Some(asset) = body.get("text").and_then(Value::as_str).and_then(|s| s.strip_prefix("asset:")) {
+                    let path = dir.join("notes").join("assets").join(asset);
+                    let reference = format!("image:lapal:{asset}");
+                    if !images.iter().any(|image| image.get("ref").and_then(Value::as_str) == Some(reference.as_str())) {
+                        images.push(json!({"ref":format!("image:lapal:{asset}"),"alt":"수업 자료 이미지","path":path}));
+                    }
+                }
+            }
+        }
         if let Some(text) = content.get("page_text").and_then(Value::as_str) {
             if !text.trim().is_empty() { parts.push(format!("[OCR]\n{text}")); }
         }
         if let Some(blocks) = content.get("blocks").and_then(Value::as_array) {
             for (position,block) in blocks.iter().enumerate() {
                 if let Some(text) = block.get("text").and_then(Value::as_str) {
-                    if !text.trim().is_empty() && block["kind"] != "embed" { parts.push(format!("[블록 {}]\n{text}",position+1)); }
+                    if block["kind"] == "embed" {
+                        if let Some(asset) = block.get("media_asset").and_then(Value::as_str)
+                            .or_else(|| text.strip_prefix("asset:")) {
+                            let path = dir.join("notes").join("assets").join(asset);
+                            // Keep the source reference even if the asset was moved; the
+                            // study runner will reject an unreadable path rather than silently
+                            // turning a visual source into text-only material.
+                            images.push(json!({
+                                "ref": format!("image:lapal:{asset}"),
+                                "alt": "수업 자료 이미지",
+                                "path": path,
+                            }));
+                        }
+                    } else if !text.trim().is_empty() {
+                        parts.push(format!("[블록 {}]\n{text}",position+1));
+                    }
                 }
             }
         }
@@ -563,7 +625,13 @@ pub(super) fn note_sections(dir: &Path, store: &mut NoteStore, note: i64, prefix
                 }
             }
         }
-        if !parts.is_empty() { sections.push(json!({"location":format!("{prefix}페이지 {}",index+1),"text":parts.join("\n\n")})); }
+        if !parts.is_empty() || !images.is_empty() {
+            sections.push(json!({
+                "location":format!("{prefix}페이지 {}",index+1),
+                "text":parts.join("\n\n"),
+                "images":images,
+            }));
+        }
     }
     for (_,recording) in recordings(dir)?.into_iter().filter(|(_,r)|r.get("noteID").and_then(Value::as_i64)==Some(note)) {
         let id = recording.get("id").and_then(Value::as_str).unwrap_or("");
@@ -623,7 +691,8 @@ pub(super) fn study_source(dir: &Path, store: &mut NoteStore, args: &Value) -> R
     if sections.len() > 5000 || sections.iter().map(|s|s["text"].as_str().unwrap_or("").chars().count()).sum::<usize>() > 1_000_000 {
         bail!("Turtleneck source requires 1–5000 sections and at most 1 million characters; choose fewer notes");
     }
-    let (reference, title) = if scope.len() > 1 {
+    let has_images = sections.iter().any(|section| section.get("images").and_then(Value::as_array).is_some_and(|images| !images.is_empty()));
+    let (mut reference, title) = if scope.len() > 1 {
         let names: Vec<String> = scope.iter().filter_map(|id| title_of(*id)).collect();
         (format!("peer-notes:repository:{note}:{}", scope.iter().map(i64::to_string).collect::<Vec<_>>().join(",")),
          format!("{title} · {}", names.join(", ")).chars().take(300).collect::<String>())
@@ -631,6 +700,9 @@ pub(super) fn study_source(dir: &Path, store: &mut NoteStore, args: &Value) -> R
         // Stored key from before the Lapal name: Turtleneck matches documents by it, so it keeps its saved analysis.
         (format!("peer-notes:note:{note}"), title)
     };
+    // A repository source with embedded page media must not reuse an older text-only
+    // document with the same note key; the media refs are part of the source identity.
+    if has_images { reference.push_str(":media-v1"); }
     let source = json!({"schemaVersion":1,"sourceId":"local_files","sourceRef":reference,"title":title,"courseId":course_id,"sections":sections});
     Ok(source)
 }

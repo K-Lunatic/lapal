@@ -107,7 +107,7 @@ struct TurtleneckSheet: View {
                         Button("Add All") { Task { await bring(fresh, into: target) } }.disabled(progress != nil)
                     }
                     .padding(10)
-                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Color.ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                 }
             }
             TextField("Search courses and files", text: $search).textFieldStyle(.roundedBorder)

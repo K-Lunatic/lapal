@@ -13,7 +13,7 @@ pub fn tools() -> Vec<Value> {
     let stroke = json!({"type":"object","properties":{"points":{"type":"array","items":point,"minItems":1},"width":{"type":"number","description":"Page units, 0.1–100"},"color":{"type":"string","description":"#RRGGBB"},"style":{"type":"string","enum":["pen","pencil","highlighter"]}},"required":["points","width","color"]});
     json!([
         {"name":"read_page_ink","description":"Read a page's pen strokes and positioned text in 1024-wide page coordinates. Stroke and text indices are zero based. Includes erased strokes for recording replay.","inputSchema":{"type":"object","properties":{"note_id":id,"page_id":id},"required":["note_id","page_id"]}},
-        {"name":"draw_strokes","description":"Draw actual pen, pencil or highlighter paths on a page, without screen control. The app bundle measures PDF/image height on first write; height can override it. Returns stroke indices.","inputSchema":{"type":"object","properties":{"note_id":id,"page_id":id,"height":{"type":"number"},"strokes":{"type":"array","items":stroke,"minItems":1,"maxItems":100}},"required":["note_id","page_id","strokes"]}},
+        {"name":"draw_strokes","description":"Draw any number of pen, pencil or highlighter paths on a page, without screen control. Calls may be split or run in parallel; each successful call returns its stroke indices. The app bundle measures PDF/image height on first write; height can override it.","inputSchema":{"type":"object","properties":{"note_id":id,"page_id":id,"height":{"type":"number"},"strokes":{"type":"array","items":stroke,"minItems":1}},"required":["note_id","page_id","strokes"]}},
         {"name":"erase_strokes","description":"Mark strokes erased while keeping recording replay history.","inputSchema":{"type":"object","properties":{"note_id":id,"page_id":id,"stroke_indices":{"type":"array","items":id,"minItems":1}},"required":["note_id","page_id","stroke_indices"]}},
         {"name":"add_page_text","description":"Type text at x,y on a page, including directly over a PDF or image. Uses the same positioned text format as the app.","inputSchema":{"type":"object","properties":{"note_id":id,"page_id":id,"height":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"}},"required":["note_id","page_id","x","y","text"]}},
         {"name":"update_page_text","description":"Replace positioned text at a zero based text index.","inputSchema":{"type":"object","properties":{"note_id":id,"page_id":id,"text_index":id,"text":{"type":"string"}},"required":["note_id","page_id","text_index","text"]}},
@@ -159,8 +159,8 @@ pub fn call(notes: &Path, store: &mut NoteStore, name: &str, args: &Value) -> Re
                 .get("strokes")
                 .and_then(Value::as_array)
                 .ok_or_else(|| anyhow!("strokes array is required"))?;
-            if strokes.is_empty() || strokes.len() > 100 {
-                bail!("supply 1–100 strokes");
+            if strokes.is_empty() {
+                bail!("supply at least 1 stroke");
             }
             let width = number(&ink.document, "width")?;
             let height = number(&ink.document, "height")?;

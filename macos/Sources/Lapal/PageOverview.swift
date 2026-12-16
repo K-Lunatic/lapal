@@ -72,7 +72,7 @@ struct PageOverview: View {
             .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
             .overlay {
                 if isSelected || target == page.id {
-                    RoundedRectangle(cornerRadius: 4).stroke(Color.accentColor, lineWidth: 3)
+                    RoundedRectangle(cornerRadius: 4).stroke(Color.ink, lineWidth: 3)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -89,10 +89,10 @@ struct PageOverview: View {
             .overlay(alignment: .bottomTrailing) {
                 if isSelected {
                     Image(systemName: "checkmark.circle.fill").font(.title2)
-                        .foregroundStyle(.white, Color.accentColor).padding(6)
+                        .foregroundStyle(.white, Color.ink).padding(6)
                 }
             }
-            Text("\(number)").font(.caption).foregroundStyle(isSelected ? Color.accentColor : .secondary)
+            Text("\(number)").font(.caption).foregroundStyle(isSelected ? Color.ink : .secondary)
         }
         .frame(maxHeight: 240, alignment: .top)
         .contentShape(Rectangle())

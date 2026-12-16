@@ -51,7 +51,7 @@ struct CalendarListing: Decodable {
 
 /// Anything on the calendar, assignment or event, in one shape.
 struct CalendarItem: Identifiable {
-    enum State { case submitted, handled, overdue, soon, open, unknown, event, aiEvent }
+    enum State { case submitted, handled, overdue, soon, open, unknown, event, aiEvent, found }
 
     let id: String
     let title: String
@@ -95,11 +95,11 @@ struct CalendarItem: Identifiable {
     init(_ e: CalendarListing.Event) {
         id = e.id
         title = e.title
-        subtitle = e.source == "ai" ? String(localized: "Added by AI") : String(localized: "My event")
+        subtitle = e.source == "auto" ? String(localized: "Found in a notice or lecture") : e.source == "ai" ? String(localized: "Added by AI") : String(localized: "My event")
         let time = e.time ?? ""
         date = CalendarItem.eventParser.date(from: "\(e.date) \(time.isEmpty ? "00:00" : time)")
         allDay = time.isEmpty
-        state = e.source == "ai" ? .aiEvent : .event
+        state = e.source == "auto" ? .found : e.source == "ai" ? .aiEvent : .event
         isAssignment = false
         note = e.detail ?? ""
         endDate = e.endDate.flatMap { CalendarItem.eventParser.date(from: "\($0) 00:00") }
@@ -109,7 +109,7 @@ struct CalendarItem: Identifiable {
     var needsAttention: Bool {
         switch state {
         case .overdue, .soon, .open, .unknown: true
-        case .event, .aiEvent: (date ?? .distantPast) >= Calendar.current.startOfDay(for: Date())
+        case .event, .aiEvent, .found: (date ?? .distantPast) >= Calendar.current.startOfDay(for: Date())
         case .submitted, .handled: false
         }
     }
@@ -144,10 +144,11 @@ extension CalendarItem.State {
         case .handled: .teal
         case .overdue: .red
         case .soon: .orange
-        case .open: .blue
+        case .open: .ink
         case .unknown: .gray
         case .event: .indigo
         case .aiEvent: .purple
+        case .found: .brass
         }
     }
 
@@ -161,6 +162,7 @@ extension CalendarItem.State {
         case .unknown: String(localized: "Unknown")
         case .event: String(localized: "My event")
         case .aiEvent: String(localized: "Added by AI")
+        case .found: String(localized: "Found for you")
         }
     }
 
@@ -285,7 +287,7 @@ struct AssignmentCalendar: View {
                 .font(.caption.weight(today ? .black : .semibold))
                 .foregroundStyle(today ? Color.white : day.inMonth ? Color.primary : Color.secondary.opacity(0.5))
                 .padding(.horizontal, 5).padding(.vertical, 1)
-                .background(today ? Color.accentColor : .clear, in: Capsule())
+                .background(today ? Color.ink : .clear, in: Capsule())
             ForEach(due.prefix(3)) { item in
                 if item.spansDays { span(item, on: day.date) } else { chip(item) }
             }
@@ -294,8 +296,8 @@ struct AssignmentCalendar: View {
         }
         .padding(5)
         .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
-        .background(dragged?.contains(Calendar.current.startOfDay(for: day.date)) == true ? Color.accentColor.opacity(0.25)
-                    : isChosen ? Color.accentColor.opacity(0.1) : .clear)
+        .background(dragged?.contains(Calendar.current.startOfDay(for: day.date)) == true ? Color.ink.opacity(0.25)
+                    : isChosen ? Color.ink.opacity(0.1) : .clear)
         .overlay(Rectangle().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("calendarGrid")) }) {
             cellFrames[Calendar.current.startOfDay(for: day.date)] = $0
@@ -347,7 +349,7 @@ struct AssignmentCalendar: View {
 
     private var legendRow: some View {
         HStack(spacing: 10) {
-            ForEach([CalendarItem.State.overdue, .soon, .open, .unknown, .submitted, .handled, .event, .aiEvent], id: \.self) { state in
+            ForEach([CalendarItem.State.overdue, .soon, .open, .unknown, .submitted, .handled, .event, .aiEvent, .found], id: \.self) { state in
                 HStack(spacing: 4) {
                     Circle().fill(state.color).frame(width: 8, height: 8)
                     Text(state.label).font(.caption2).foregroundStyle(.secondary).fixedSize()
@@ -360,6 +362,7 @@ struct AssignmentCalendar: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("TO DO LIST").font(.caption2.weight(.black)).tracking(1.5).foregroundStyle(.secondary)
+                DailyReportToggle()
                 if !loaded {
                     HStack { ProgressView().controlSize(.small); Text("Loading the calendar…").font(.caption) }
                         .foregroundStyle(.secondary)
@@ -472,6 +475,8 @@ struct AssignmentCalendar: View {
     }
 
     private func load() async {
+        // Deadlines in TLS notices and lecture transcripts, added once each (see core/src/mcp/calendar.rs `scan`).
+        _ = try? await core(["calendar-scan"])
         do {
             let listing = try JSONDecoder().decode(CalendarListing.self, from: Data(await core(["calendar-list"]).utf8))
             items = listing.assignments.map { CalendarItem($0) } + listing.events.map { CalendarItem($0) }

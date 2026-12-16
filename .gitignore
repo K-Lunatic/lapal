@@ -9,3 +9,7 @@ macos/build/
 # Notability exports: private lectures and recordings, never committed.
 nota/
 macos/dist/
+
+# Local working data (lecture transcripts, analysis backups) never goes into the repository.
+backups/
+__pycache__/

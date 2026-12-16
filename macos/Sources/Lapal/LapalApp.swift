@@ -56,8 +56,10 @@ enum Launch {
     static func main() {
         // Text recognition runs in a short-lived copy of the app (see `recognizeInHelper`).
         let arguments = CommandLine.arguments
-        if ["--recognize", "--locate", "--import-notability"].contains(arguments.dropFirst().first) {
-            // Background only: otherwise every copy flashes an icon in the Dock (one per page recognized).
+        // Every helper mode (`--recognize`, `--pdf-pages`, `--page-ink-height`, `--hwpx-json`, exports…) runs
+        // background-only: otherwise each copy flashes an icon in the Dock. The MCP server starts these while an
+        // assistant reads or draws on pages, so a missed mode made the Dock jump throughout AI work.
+        if arguments.dropFirst().first?.hasPrefix("--") == true {
             NSApplication.shared.setActivationPolicy(.prohibited)
         }
         if ["--recognize", "--locate"].contains(arguments.dropFirst().first) { exitWithParent() }
@@ -151,6 +153,7 @@ enum Launch {
         // Folders and settings from before the Lapal name, then a staged restore, before anything opens the notes.
         LegacyMigration.run()
         BackupManager.finishPendingRestore()
+        Task { @MainActor in MeshService.shared.startIfReady() }
         LapalApp.main()
     }
 }
@@ -158,7 +161,7 @@ enum Launch {
 struct LapalApp: App {
     @StateObject private var recording = RecordingController()
     var body: some Scene {
-        WindowGroup("Lapal") { RootView().environmentObject(recording).joinsWindowTabs() }
+        WindowGroup("Lapal") { RootView().environmentObject(recording).joinsWindowTabs().tint(.ink) }
             // ⌘N makes a note (RootView), not a second window.
             // ⌘P opens Quick Open (see RootView) rather than Print.
             .commands {
@@ -169,19 +172,42 @@ struct LapalApp: App {
                 CommandGroup(replacing: .printItem) {}
                 UpdateCommands()
                 BackupCommands()
+                GoCommands()
             }
         // A note on its own, as a window or a tab of another window.
         WindowGroup("Note", id: "note", for: Int64.self) { $note in
-            if let note { NoteWindow(noteID: note).environmentObject(recording) }
+            if let note { NoteWindow(noteID: note).environmentObject(recording).tint(.ink) }
         }
         WindowGroup("Browser", id: "browser", for: BrowserStart.self) { $start in
-            BrowserView(start: start ?? BrowserStart(url: "")).environmentObject(recording)
+            if let start {
+                BrowserView(start: start).id(start.id).environmentObject(recording).tint(.ink)
+            } else {
+                ProgressView("Opening browser…")
+                    .frame(minWidth: 560, minHeight: 420)
+            }
         }
-        Window("Lapal Updates", id: "update") { UpdateView().environmentObject(recording) }
+        Window("Lapal Updates", id: "update") { UpdateView().environmentObject(recording).tint(.ink) }
             .windowResizability(.contentSize)
-        Window("Backups", id: "backup") { BackupView().environmentObject(recording) }
+        WindowGroup("Explanation", id: "reader", for: ReaderPage.self) { $page in
+            if let page { ReaderWindow(page: page).tint(.ink) }
+        }
+        .defaultSize(width: 760, height: 820)
+        Window("Backups", id: "backup") { BackupView().environmentObject(recording).tint(.ink) }
             .windowResizability(.contentSize)
-        Settings { AgentAccountsView() }
+        MenuBarExtra {
+            MenuBarPanel().environmentObject(recording).tint(.ink)
+        } label: {
+            Image(nsImage: MenuBarIcon.image)
+        }
+        .menuBarExtraStyle(.window)
+        Settings {
+            TabView {
+                AgentAccountsView().tabItem { Label("AI", systemImage: "person.crop.circle") }
+                MeshSettingsView().tabItem { Label("Sharing", systemImage: "point.3.connected.trianglepath.dotted") }
+                KeychainSettingsView().tabItem { Label("Keychain", systemImage: "key") }
+            }
+            .tint(.ink)
+        }
     }
 }
 

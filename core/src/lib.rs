@@ -27,6 +27,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub mod guard;
 pub mod mcp;
+pub mod mesh_share;
 pub mod notes;
 
 pub const SERVICE: &str = "_lapal._tcp.local.";

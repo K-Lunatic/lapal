@@ -11,8 +11,10 @@ struct ConceptOverview: Decodable {
         let status: String?
         let learningMaterial: String?
         let evidence: [Evidence]?
+        /// A quote it rests on is in the repository's notes now (core `concepts::overview`).
+        let inNotes: Bool?
     }
-    struct Stressed: Decodable { let name: String; let why: String?; let weight: Int?; let evidence: [Evidence]? }
+    struct Stressed: Decodable { let name: String; let why: String?; let weight: Int?; let evidence: [Evidence]?; let inNotes: Bool? }
     struct Moment: Decodable, Hashable { let note: String?; let seconds: Double?; let text: String }
     struct ClassNote: Decodable, Hashable { let id: String?; let lessonKey: String?; let examType: String?; let note: String; let savedAt: String? }
     struct Level: Decodable { let level: String; let note: String? }
@@ -87,6 +89,7 @@ struct ConceptStudy: View {
     @State private var problem: String?
     @State private var tab = 0
     @State private var chosen: String?
+    @AppStorage("conceptsOnlyInNotes") private var onlyInNotes = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -126,9 +129,15 @@ struct ConceptStudy: View {
 
     private func items(_ overview: ConceptOverview) -> [ConceptItem] {
         var byName: [String: ConceptItem] = [:]
-        for m in overview.material { byName[m.concept, default: ConceptItem(name: m.concept)].fromMaterial = m }
-        for p in overview.professor { byName[p.name, default: ConceptItem(name: p.name)].fromProfessor = p }
-        return byName.values.sorted { $0.weight > $1.weight }
+        // Turtleneck keeps the whole course's concepts (the midterm's too); by default only those the notes hold now.
+        for m in overview.material where !onlyInNotes || m.inNotes != false { byName[m.concept, default: ConceptItem(name: m.concept)].fromMaterial = m }
+        for p in overview.professor where !onlyInNotes || p.inNotes != false { byName[p.name, default: ConceptItem(name: p.name)].fromProfessor = p }
+        // A dictionary's iteration order is not stable. Tie-breaking by name keeps the graph and list from
+        // jumping around when an assistant refreshes the same concepts.
+        return byName.values.sorted {
+            if $0.weight != $1.weight { return $0.weight > $1.weight }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
     }
 
     private func level(_ name: String, _ overview: ConceptOverview) -> ConceptLevel {
@@ -137,14 +146,24 @@ struct ConceptStudy: View {
 
     private func concepts(_ overview: ConceptOverview) -> some View {
         let all = items(overview)
+        let hidden = overview.material.filter { $0.inNotes == false }.count + overview.professor.filter { $0.inNotes == false }.count
         let material = all.filter { $0.fromMaterial != nil }.sorted { ($0.fromMaterial?.priority ?? 0) > ($1.fromMaterial?.priority ?? 0) }
         let stressed = all.filter { $0.fromProfessor != nil }
         let unchecked = material.prefix(10).filter { level($0.name, overview) == .unchecked }
         return HSplitView {
             List(selection: $chosen) {
+                if hidden > 0 || !onlyInNotes {
+                    Toggle(isOn: $onlyInNotes) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Only what these notes cover now")
+                            if onlyInNotes { Text("\(hidden) concepts from earlier material (the midterm range) hidden").font(.caption2).foregroundStyle(.secondary) }
+                        }
+                    }
+                    .toggleStyle(.switch).controlSize(.small)
+                }
                 if !unchecked.isEmpty {
                     Button {
-                        ask(levelCheckPrompt(unchecked.map(\.name)))
+                        ask(AgentPrompt.routed(String(localized: "Check my level"), levelCheckPrompt(unchecked.map(\.name)), to: "codex"))
                         dismiss()
                     } label: {
                         Label("Find my level first (\(unchecked.count) concepts)", systemImage: "gauge.with.dots.needle.33percent")
@@ -155,7 +174,7 @@ struct ConceptStudy: View {
                 Section {
                     if stressed.isEmpty, !overview.moments.isEmpty || !overview.classNotes.isEmpty {
                         Button("Organize with AI") {
-                            ask(String(localized: "Call get_course_concepts for repository \(repository). From the professor moments (lecture cues), the class notes and the lecture transcripts in its notes, find the concepts the professor stressed or said would be on the exam. Save them with save_emphasized_concepts (why, weight 1–5, evidence quotes), and link related concepts with link_concepts. Keep them apart from the material's concepts; add nothing nobody stressed."))
+                            ask(AgentPrompt.routed(String(localized: "Sort out the concepts the professor stressed"), String(localized: "Call get_course_concepts for repository \(repository). From the professor moments (lecture cues), the class notes and the lecture transcripts in its notes, find the concepts the professor stressed or said would be on the exam. Save them with save_emphasized_concepts (why, weight 1–5, evidence quotes), and link related concepts with link_concepts. Keep them apart from the material's concepts; add nothing nobody stressed."), to: "codex"))
                             dismiss()
                         }
                     }
@@ -175,7 +194,12 @@ struct ConceptStudy: View {
         return HStack(spacing: 8) {
             Circle().fill(level.color).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(.callout).lineLimit(1)
+                Text(item.name)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
                 HStack(spacing: 6) {
                     if let m = item.fromMaterial {
                         Text("Importance \(Int(m.importance ?? 0))").foregroundStyle(.blue)
@@ -213,9 +237,9 @@ struct ConceptStudy: View {
                     }
                     // The three steps, in order: where I am, understanding, then practice.
                     HStack(spacing: 8) {
-                        Button { ask(checkPrompt(name)); dismiss() } label: { Label("1 Check my level", systemImage: "gauge.with.dots.needle.33percent") }
-                        Button { ask(explainPrompt(name, current)); dismiss() } label: { Label("2 Explain it", systemImage: "lightbulb") }
-                        Button { ask(practicePrompt(name)); dismiss() } label: { Label("3 Practice", systemImage: "pencil.and.list.clipboard") }
+                        Button { ask(AgentPrompt.routed(String(localized: "Check my level: \(name)"), checkPrompt(name), to: "codex")); dismiss() } label: { Label("1 Check my level", systemImage: "gauge.with.dots.needle.33percent") }
+                        Button { ask(AgentPrompt.labeled(String(localized: "Explain: \(name)"), explainPrompt(name, current))); dismiss() } label: { Label("2 Explain it", systemImage: "lightbulb") }
+                        Button { ask(AgentPrompt.routed(String(localized: "Practice: \(name)"), practicePrompt(name), to: "codex")); dismiss() } label: { Label("3 Practice", systemImage: "pencil.and.list.clipboard") }
                             .disabled(!current.readyToPractice)
                             .help(current.readyToPractice ? "" : String(localized: "Practice opens once you understand it: check your level or hear the explanation first."))
                     }

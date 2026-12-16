@@ -96,10 +96,25 @@ struct JSONObject: @unchecked Sendable {
         try process.run()
     }
 
-    func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+    /// Requests must have a bounded lifetime.  ACP adapters can stay alive while
+    /// waiting for auth/network and otherwise leave the preparation queue parked
+    /// forever because a checked continuation has no built-in timeout.
+    func request(_ method: String, _ params: [String: Any], timeout: TimeInterval = 120) async throws -> [String: Any] {
         nextID += 1
         let id = nextID
         try write(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+        // Keep the watchdog off the main actor.  An ACP adapter can flood the
+        // pipe or stall during initialization; a main-actor Task then cannot
+        // reliably wake the continuation it is meant to protect.
+        let watchdog = DispatchWorkItem { [weak self] in
+            // Terminate the child from the watchdog queue as well.  This makes
+            // a wedged adapter release its pipes even if the main actor is
+            // busy processing a burst of protocol notifications.
+            if self?.process.isRunning == true { self?.process.terminate() }
+            DispatchQueue.main.async { self?.expire(id, method: method) }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: watchdog)
+        defer { watchdog.cancel() }
         return try await withCheckedThrowingContinuation { pending[id] = $0 }.value
     }
 
@@ -115,6 +130,12 @@ struct JSONObject: @unchecked Sendable {
 
     func close() {
         if process.isRunning { process.terminate() }
+    }
+
+    private func expire(_ id: Int, method: String) {
+        guard let waiting = pending.removeValue(forKey: id) else { return }
+        waiting.resume(throwing: AgentError(code: -32001, message: "Claude ACP timed out while waiting for (method). Check Claude login/network and retry."))
+        close()
     }
 
     private func write(_ message: [String: Any]) throws {
@@ -211,6 +232,10 @@ struct UsageLimit {
     /// Fraction used, 0–1.
     let used: Double
     let resets: Date?
+
+    var weekly: Bool { name.hasPrefix(String(localized: "Weekly limit")) }
+    /// The window that runs out first: the most used one (a nearly spent weekly limit beats a fresh 5-hour one).
+    static func binding(_ limits: [UsageLimit]) -> UsageLimit? { limits.max { $0.used < $1.used } }
 }
 
 /// A note's conversation with one agent. Its id is kept, so reopening the note picks the conversation up again.
@@ -312,7 +337,9 @@ struct UsageLimit {
         await start()
     }
 
-    func send(_ text: String, about note: String) async {
+    func send(_ raw: String, about note: String) async {
+        // A button's request shows as its short name; the full instruction goes to the AI only.
+        let (shown, text) = AgentPrompt.split(raw)
         if state != .ready { await start() }
         guard state == .ready, let connection else { return }
         // Turns this conversation has not seen (another AI's, on this note) go along first, so it carries on from them.
@@ -328,7 +355,7 @@ struct UsageLimit {
             items.append(ChatItem(role: .note, text: String(localized: "Carrying on from \(unseen.count) turns with \(names).")))
         }
         let replyStart = items.count + 1
-        items.append(ChatItem(role: .user, text: text))
+        items.append(ChatItem(role: .user, text: shown))
         let prompt = UUID()
         activePrompt = prompt
         busy = true
@@ -345,10 +372,10 @@ struct UsageLimit {
                 items.removeSubrange((replyStart - 1)...)
                 AgentHub.shared.switchChat(note: noteID, from: kind, to: next)
                 AgentHub.shared.session(next, note: noteID).items.append(ChatItem(role: .note, text: String(localized: "\(kind.name) ran out of usage, so \(next.name) carries on.")))
-                AgentHub.shared.pending[noteID] = text
+                AgentHub.shared.pending[noteID] = raw
                 return
             }
-            log.append(NoteChatLog.Turn(agent: kind.name, user: text, reply: reply))
+            log.append(NoteChatLog.Turn(agent: kind.name, user: shown, reply: reply))
             AgentHub.shared.setSeenTurns(savedKey, log.read().count)
             if kind.id == "codex" { AgentHub.shared.readCodexLimits(AgentHub.shared.activeAccount(kind)) }
             if let reason = result["stopReason"] as? String, reason != "end_turn" {
@@ -362,7 +389,7 @@ struct UsageLimit {
                 items.removeSubrange((replyStart - 1)...)
                 AgentHub.shared.switchChat(note: noteID, from: kind, to: next)
                 AgentHub.shared.session(next, note: noteID).items.append(ChatItem(role: .note, text: String(localized: "\(kind.name) ran out of usage, so \(next.name) carries on.")))
-                AgentHub.shared.pending[noteID] = text
+                AgentHub.shared.pending[noteID] = raw
                 return
             }
             items.append(ChatItem(role: .note, text: error.localizedDescription))
@@ -553,6 +580,57 @@ struct UsageLimit {
     }
 }
 
+/// What a tool call is doing, in words, instead of its internal name (`mcp__lapal-app__get_course_concepts`).
+func friendlyToolTitle(_ raw: String) -> String {
+    let name = raw.components(separatedBy: "__").last?.components(separatedBy: CharacterSet(charactersIn: " (")).first ?? raw
+    let words: [String: String] = [
+        "get_course_concepts": String(localized: "Reading the course's concepts"),
+        "save_emphasized_concepts": String(localized: "Saving what the professor stressed"),
+        "link_concepts": String(localized: "Linking related concepts"),
+        "set_concept_level": String(localized: "Saving your level"),
+        "read_note": String(localized: "Reading the note"), "list_pages": String(localized: "Looking at the pages"),
+        "list_notes": String(localized: "Looking at your notes"), "search": String(localized: "Searching notes"),
+        "add_blocks": String(localized: "Writing in the note"), "update_block": String(localized: "Editing the note"),
+        "add_page_text": String(localized: "Writing on the page"), "draw_strokes": String(localized: "Drawing on the page"),
+        "read_page_ink": String(localized: "Reading the handwriting"),
+        "list_recordings": String(localized: "Looking at recordings"), "read_transcript": String(localized: "Reading a transcript"), "correct_transcript": String(localized: "Correcting a transcript"),
+        "search_recordings": String(localized: "Searching recordings"), "save_transcript_note": String(localized: "Saving a transcript"),
+        "list_tls_materials": String(localized: "Looking at TLS materials"), "import_tls_material": String(localized: "Bringing in a TLS file"),
+        "import_to_turtleneck": String(localized: "Handing material to Turtleneck"), "turtleneck_study": String(localized: "Working on the exam"),
+        "list_note_exams": String(localized: "Looking at exams"), "list_turtleneck_exams": String(localized: "Looking at exams"),
+        "list_calendar": String(localized: "Looking at the calendar"), "add_calendar_event": String(localized: "Adding to the calendar"),
+        "create_note": String(localized: "Making a note"), "move_page": String(localized: "Arranging pages"),
+        "delete_page": String(localized: "Removing a page"), "ToolSearch": String(localized: "Getting ready"),
+    ]
+    if let word = words[name] { return word }
+    return raw.hasPrefix("mcp__") ? String(localized: "Working in Lapal") : raw
+}
+
+/// A request from a button (개념 정리, 시험 만들기…): the chat shows `label`, the AI gets `prompt`.
+enum AgentPrompt {
+    private static let mark: Character = "\u{1E}"
+    private static let routeMark: Character = "\u{1D}"
+    static func labeled(_ label: String, _ prompt: String) -> String { "\(mark)\(label)\(mark)\(prompt)" }
+    /// Adds an internal destination for generated work. The marker never reaches the agent or the chat log.
+    static func routed(_ label: String, _ prompt: String, to agent: String) -> String {
+        "\(mark)\(label)\(mark)\(routeMark)\(agent)\(routeMark)\(prompt)"
+    }
+    static func route(_ text: String) -> String? {
+        let (_, prompt) = split(text)
+        guard prompt.first == routeMark, let end = prompt.dropFirst().firstIndex(of: routeMark) else { return nil }
+        return String(prompt[prompt.index(after: prompt.startIndex)..<end])
+    }
+    static func withoutRoute(_ text: String) -> String {
+        let (shown, prompt) = split(text)
+        guard prompt.first == routeMark, let end = prompt.dropFirst().firstIndex(of: routeMark) else { return text }
+        return labeled(shown, String(prompt[prompt.index(after: end)...]))
+    }
+    static func split(_ text: String) -> (shown: String, prompt: String) {
+        guard text.first == mark, let end = text.dropFirst().firstIndex(of: mark) else { return (text, text) }
+        return (String(text[text.index(after: text.startIndex)..<end]), String(text[text.index(after: end)...]))
+    }
+}
+
 private let notePrefix = "[Lapal]"
 /// What chats saved before the Lapal name start with.
 private let oldNotePrefix = "[Peer Notes]"
@@ -585,6 +663,14 @@ struct AgentAccount: Codable, Identifiable, Hashable {
     /// Subscription limits the agent last reported, keyed "agent/account": they belong to the account, not a chat.
     /// Last usage each account reported, kept across launches so the footer shows it before the next chat.
     @Published private(set) var limits: [String: [UsageLimit]] = AgentHub.savedLimits()
+    /// The chat resume store is encrypted with a Keychain-held key. If the
+    /// Keychain is temporarily locked, only opaque conversation IDs fall back
+    /// to the legacy defaults store and the app remains usable.
+    @Published private(set) var sessionStorageStatus: SessionVaultStatus = .encrypted
+    /// Ephemeral QA switch exposed in Settings so a user can verify the
+    /// locked-Keychain fallback without deleting the real Keychain item.
+    @Published private(set) var sessionFallbackSimulation = false
+    private var sessionVaultState: SessionVaultState
 
     private static func savedLimits() -> [String: [UsageLimit]] {
         guard let saved = UserDefaults.standard.dictionary(forKey: "agentLimits") as? [String: [[String: Any]]] else { return [:] }
@@ -599,6 +685,8 @@ struct AgentAccount: Codable, Identifiable, Hashable {
         let defaults = UserDefaults.standard
         added = (defaults.data(forKey: "agentAccounts")).flatMap { try? JSONDecoder().decode([String: [AgentAccount]].self, from: $0) } ?? [:]
         active = defaults.dictionary(forKey: "agentActiveAccounts") as? [String: String] ?? [:]
+        sessionVaultState = SessionVault.shared.load()
+        sessionStorageStatus = SessionVault.shared.status
     }
 
     private func save() {
@@ -655,27 +743,34 @@ struct AgentAccount: Codable, Identifiable, Hashable {
         UserDefaults.standard.set(to.id, forKey: "agent")
     }
 
-    func savedChat(_ key: String) -> String? { (UserDefaults.standard.dictionary(forKey: "agentChats") as? [String: String])?[key] }
+    func savedChat(_ key: String) -> String? { sessionVaultState.chats[key] }
 
     func saveChat(_ key: String, _ id: String) {
-        var chats = UserDefaults.standard.dictionary(forKey: "agentChats") as? [String: String] ?? [:]
-        chats[key] = id
-        UserDefaults.standard.set(chats, forKey: "agentChats")
+        sessionVaultState.chats[key] = id
+        sessionStorageStatus = SessionVault.shared.save(sessionVaultState)
     }
 
     func forgetChat(_ key: String) {
-        var chats = UserDefaults.standard.dictionary(forKey: "agentChats") as? [String: String] ?? [:]
-        chats[key] = nil
-        UserDefaults.standard.set(chats, forKey: "agentChats")
+        sessionVaultState.chats[key] = nil
+        sessionStorageStatus = SessionVault.shared.save(sessionVaultState)
     }
 
     /// How many turns of a note's shared chat log a conversation ("note/agent/account") has seen.
-    func seenTurns(_ key: String) -> Int { (UserDefaults.standard.dictionary(forKey: "agentSeenTurns") as? [String: Int])?[key] ?? 0 }
+    func seenTurns(_ key: String) -> Int { sessionVaultState.seenTurns[key] ?? 0 }
 
     func setSeenTurns(_ key: String, _ count: Int) {
-        var seen = UserDefaults.standard.dictionary(forKey: "agentSeenTurns") as? [String: Int] ?? [:]
-        seen[key] = count
-        UserDefaults.standard.set(seen, forKey: "agentSeenTurns")
+        sessionVaultState.seenTurns[key] = count
+        sessionStorageStatus = SessionVault.shared.save(sessionVaultState)
+    }
+
+    func refreshSessionStorage() {
+        sessionStorageStatus = SessionVault.shared.reload()
+        sessionFallbackSimulation = SessionVault.shared.isFallbackSimulationEnabled
+    }
+
+    func setSessionFallbackSimulation(_ enabled: Bool) {
+        sessionStorageStatus = SessionVault.shared.setFallbackSimulation(enabled)
+        sessionFallbackSimulation = SessionVault.shared.isFallbackSimulationEnabled
     }
 
     /// The model, effort and speed last chosen per agent (by option id), for its next conversations.
@@ -717,7 +812,15 @@ struct AgentAccount: Codable, Identifiable, Hashable {
 
     /// Reads the adapter's `/usage` report: "**5-hour limit** — **43%** · Resets Dec 11, 3:00 PM GMT+9".
     nonisolated static func claudeLimits(_ report: String, now: Date = Date()) -> [UsageLimit] {
-        let names = [("5-hour limit", String(localized: "5-hour limit")), ("Weekly · all models", String(localized: "Weekly limit"))]
+        let weeklyName = String(localized: "Weekly limit")
+        var names = [("5-hour limit", String(localized: "5-hour limit")), ("Weekly · all models", weeklyName)]
+        // Plans with a separate weekly cap per model list them as "**Weekly · Opus**" and the like.
+        for line in report.split(separator: "\n") where line.hasPrefix("**Weekly · ") && !line.hasPrefix("**Weekly · all models**") {
+            if let end = line.dropFirst(2).range(of: "**") {
+                let label = String(line.dropFirst(2)[..<end.lowerBound])
+                names.append((label, weeklyName + " · " + label.replacingOccurrences(of: "Weekly · ", with: "")))
+            }
+        }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy MMM d, h:mm a z"
@@ -776,10 +879,11 @@ struct AgentAccount: Codable, Identifiable, Hashable {
         return []
     }
 
-    /// A window whose reset time has passed is shown as unused rather than as the last number the AI reported.
+    /// A window whose reset time has passed is shown as unused rather than as the last number the AI reported;
+    /// its reset time stays so the view can say it has reset.
     func currentLimits(_ kind: AgentKind) -> [UsageLimit] {
         (limits["\(kind.id)/\(activeAccount(kind))"] ?? []).map { limit in
-            limit.resets.map { $0 < Date() } == true ? UsageLimit(name: limit.name, used: 0, resets: nil) : limit
+            limit.resets.map { $0 < Date() } == true ? UsageLimit(name: limit.name, used: 0, resets: limit.resets) : limit
         }
     }
 
@@ -955,6 +1059,7 @@ private struct AgentChat: View {
     @ObservedObject var session: ChatSession
     @Binding var agentID: String
     let title: String
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject private var hub = AgentHub.shared
     @EnvironmentObject private var library: NoteLibrary
     @State private var draft = ""
@@ -1092,7 +1197,14 @@ private struct AgentChat: View {
     private var emptyState: some View {
         VStack(spacing: 14) {
             Spacer()
-            Image(systemName: "sparkles").font(.system(size: 34)).foregroundStyle(.tint)
+            // Keep the provider mark compact in the chat panel.  The previous
+            // 34pt sparkle read like a large splash/logo when the panel was
+            // loading; the same small mark used by the model picker is clearer
+            // and keeps the empty state visually balanced.
+            AgentMark(kind: session.kind, size: 22)
+                .frame(width: 24, height: 24)
+                .padding(7)
+                .background(.quaternary.opacity(0.45), in: Circle())
             Text("Ask \(session.kind.name) about this note").font(.headline)
             Text("It can read and edit this note, add pages, and make exams.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             VStack(spacing: 8) {
@@ -1128,7 +1240,7 @@ private struct AgentChat: View {
                             ForEach(Array(NoteChatLog(note: session.noteID).read().suffix(6).enumerated()), id: \.offset) { _, turn in
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(turn.user).font(.callout).padding(8)
-                                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                        .background(Color.ink.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                                         .frame(maxWidth: .infinity, alignment: .trailing)
                                     Text(turn.reply).font(.callout).lineLimit(8)
                                 }
@@ -1162,7 +1274,7 @@ private struct AgentChat: View {
                 Spacer(minLength: 40)
                 Text(item.text).textSelection(.enabled)
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 14))
+                    .background(Color.ink.opacity(0.16), in: RoundedRectangle(cornerRadius: 14))
             }
         case .agent:
             VStack(alignment: .leading, spacing: 4) {
@@ -1170,13 +1282,19 @@ private struct AgentChat: View {
                 if let kind = speakerChange(item) {
                     HStack(spacing: 4) { AgentMark(kind: kind); Text(kind.name) }.font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                Text((try? AttributedString(markdown: item.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(item.text))
-                    .textSelection(.enabled)
-                    .lineSpacing(3)
+                MarkdownView(text: item.text)
+                // A long explanation reads better in its own window.
+                if item.text.count > 500 && !session.busy {
+                    Button {
+                        let title = item.text.split(separator: "\n").first { $0.hasPrefix("#") }.map { String($0.drop { $0 == "#" || $0 == " " }) }
+                        openWindow(id: "reader", value: ReaderPage(title: title ?? String(localized: "Explanation"), text: item.text))
+                    } label: { Label("Open in a Window", systemImage: "macwindow") }
+                    .buttonStyle(.link).font(.caption)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         case .tool:
-            Label(item.text, systemImage: item.status == "completed" ? "checkmark.circle.fill" : item.status == "failed" ? "xmark.circle.fill" : "gearshape")
+            Label(friendlyToolTitle(item.text), systemImage: item.status == "completed" ? "checkmark.circle.fill" : item.status == "failed" ? "xmark.circle.fill" : "gearshape")
                 .font(.caption).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(item.status == "failed" ? Color.red : .secondary)
                 .padding(.horizontal, 8).padding(.vertical, 4)
@@ -1222,7 +1340,7 @@ private struct AgentChat: View {
         }
         .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 7)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(typing ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.25)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(typing ? Color.ink.opacity(0.6) : Color.secondary.opacity(0.25)))
         .padding(12)
     }
 
@@ -1232,7 +1350,7 @@ private struct AgentChat: View {
                     .buttonStyle(.plain).help("Stop")
             } else {
                 let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2).foregroundStyle(empty ? Color.secondary : Color.accentColor) }
+                Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2).foregroundStyle(empty ? Color.secondary : Color.ink) }
                     .buttonStyle(.plain).disabled(empty || !hub.installed(session.kind)).help("Send")
             }
     }
@@ -1253,7 +1371,7 @@ private struct AgentChat: View {
             Label(blocked ? String(localized: "Blocked") : String(localized: "Done by Lapal with Turtleneck"),
                   systemImage: blocked ? "hand.raised.fill" : "graduationcap.fill")
                 .font(.caption.weight(.bold))
-                .foregroundStyle(blocked ? Color.red : Color.accentColor)
+                .foregroundStyle(blocked ? Color.red : Color.ink)
             Text(item.text).font(.callout).textSelection(.enabled)
             if item.status == "assignments" {
                 Button("Open Assignment Calendar") { library.selection = .calendar }.buttonStyle(.link)
@@ -1261,7 +1379,7 @@ private struct AgentChat: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((blocked ? Color.red : Color.accentColor).opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .background((blocked ? Color.red : Color.ink).opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func send() {
@@ -1275,8 +1393,16 @@ private struct AgentChat: View {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !session.busy else { return }
         Task {
+            let destination = AgentPrompt.route(text)
+            let cleanText = AgentPrompt.withoutRoute(text)
+            if let destination, let target = agentKinds.first(where: { $0.id == destination }), target.id != session.kind.id,
+               hub.installed(target) {
+                hub.switchChat(note: session.noteID, from: session.kind, to: target)
+                hub.pending[session.noteID] = cleanText
+                return
+            }
             struct Route: Decodable { let action: String; let reason: String?; let query: String?; let target: String? }
-            let route = (try? await core(["route-message"], stdin: text)).flatMap { try? JSONDecoder().decode(Route.self, from: Data($0.utf8)) }
+            let route = (try? await core(["route-message"], stdin: cleanText)).flatMap { try? JSONDecoder().decode(Route.self, from: Data($0.utf8)) }
             switch route?.action {
             case "block":
                 // Not shown in the chat either: the secret stays out of everything.
@@ -1301,7 +1427,7 @@ private struct AgentChat: View {
                     session.updateLocal(card, String(localized: "The check did not finish: \(error.localizedDescription)"))
                 }
             default:
-                await session.send(text, about: note)
+                await session.send(cleanText, about: note)
             }
         }
     }
@@ -1351,6 +1477,30 @@ struct AgentAccountsView: View {
                 Text("Each added account keeps its own login in its own folder, so switching needs no new sign-in and the others stay signed in. Usage counts against each account's own plan. Signing in happens in Terminal with each agent's own command. Downloads go to \(agentsDirectory.path).")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Session storage") {
+                Label(hub.sessionStorageStatus == .encrypted
+                      ? "Conversation resume data is encrypted locally."
+                      : hub.sessionStorageStatus == .needsPermission
+                      ? "Keychain needs your permission for this version of Lapal. Click Allow Keychain access."
+                      : "Keychain is temporarily unavailable; only opaque session IDs are using a local fallback.",
+                      systemImage: hub.sessionStorageStatus == .encrypted ? "lock.fill" : "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(hub.sessionStorageStatus == .encrypted ? Color.secondary : Color.orange)
+                Toggle("Test locked-Keychain fallback", isOn: Binding(
+                    get: { hub.sessionFallbackSimulation },
+                    set: { hub.setSessionFallbackSimulation($0) }
+                ))
+                .help("Temporarily exercise the fallback path without deleting the Keychain item or encrypted session file.")
+                Text(hub.sessionFallbackSimulation
+                     ? "Fallback test is active. The real Keychain item and encrypted file are untouched. Turn it off to restore encrypted resume."
+                     : "Sessions resume after restart without asking for the app's own password. Provider re-authentication is still required if that provider expires its login.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button(hub.sessionStorageStatus == .needsPermission ? "Allow Keychain access" : "Recheck encrypted storage", systemImage: "arrow.clockwise") {
+                    hub.refreshSessionStorage()
+                }
+                .disabled(hub.sessionFallbackSimulation)
+            }
             if let problem = hub.problem {
                 Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
@@ -1365,7 +1515,7 @@ struct AgentAccountsView: View {
         let isActive = hub.activeAccount(kind) == account.id
         let label = hub.label(kind, account.id)
         return HStack {
-            Image(systemName: isActive ? "checkmark.circle.fill" : "circle").foregroundStyle(isActive ? Color.accentColor : .secondary)
+            Image(systemName: isActive ? "checkmark.circle.fill" : "circle").foregroundStyle(isActive ? Color.ink : .secondary)
             VStack(alignment: .leading) {
                 Text(account.name)
                 Text(label == nil ? String(localized: "Checking…") : label!.isEmpty ? String(localized: "Not signed in") : label!)
@@ -1390,10 +1540,18 @@ struct AgentUsageFooter: View {
     let noteID: Int64?
     @ObservedObject private var hub = AgentHub.shared
     @State private var refreshing = false
+    @State private var showingUsage = false
 
     var body: some View {
         HStack(spacing: 10) {
-            Text("Usage").foregroundStyle(.secondary)
+            Button { showingUsage.toggle() } label: {
+                Text("Usage").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            // The footer sits at the bottom edge, so the panel must grow upward rather than off-screen.
+            .popover(isPresented: $showingUsage, arrowEdge: .top) {
+                AgentUsagePopover(noteID: noteID)
+            }
             ForEach(agentKinds.filter { hub.installed($0) }, id: \.id) { kind in
                 UsageChip(kind: kind, noteID: noteID)
             }
@@ -1411,6 +1569,197 @@ struct AgentUsageFooter: View {
     }
 }
 
+/// The expanded usage sheet mirrors the compact footer, but keeps the account/plan and reset window visible.
+/// It deliberately reads AgentHub directly so a refresh updates both views at once.
+private struct AgentUsagePopover: View {
+    let noteID: Int64?
+    @ObservedObject private var hub = AgentHub.shared
+    @State private var detailed = true
+    @State private var refreshing = false
+
+    private var kinds: [AgentKind] { agentKinds.filter { hub.installed($0) } }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("Usage · All agents")
+                    .font(.title3.weight(.semibold))
+                Spacer(minLength: 8)
+                Button {
+                    refreshing = true
+                    Task {
+                        for kind in kinds { await hub.refresh(kind) }
+                        refreshing = false
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .rotationEffect(.degrees(refreshing ? 360 : 0))
+                        .animation(refreshing ? .linear(duration: 1).repeatForever(autoreverses: false) : .default, value: refreshing)
+                }
+                .buttonStyle(.borderless)
+                .help("Check the AI accounts again")
+                Text("Usage")
+                    .foregroundStyle(.secondary)
+                Image(systemName: "arrow.up.arrow.down")
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
+            Picker("", selection: $detailed) {
+                Text("Detail").tag(true)
+                Text("Compact").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 18)
+            .padding(.bottom, 12)
+
+            Divider()
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(kinds, id: \.id) { kind in
+                        AgentUsageRow(kind: kind, detailed: detailed)
+                        if kind.id != kinds.last?.id { Divider().padding(.leading, 62) }
+                    }
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
+
+            Button {
+                detailed = true
+            } label: {
+                usagePopoverLink("Usage details and history")
+            }
+            .buttonStyle(.plain)
+            Divider()
+            SettingsLink {
+                usagePopoverLink("Account management…")
+            }
+            .buttonStyle(.plain)
+        }
+        // Keep the panel compact enough to stay fully above the bottom status bar on smaller displays.
+        .frame(width: 430, height: 500)
+        .tint(.primary)
+    }
+
+    private func usagePopoverLink(_ title: LocalizedStringKey) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+}
+
+private struct AgentUsageRow: View {
+    let kind: AgentKind
+    let detailed: Bool
+    @ObservedObject private var hub = AgentHub.shared
+
+    private var account: String { hub.activeAccount(kind) }
+    private var plan: String? {
+        hub.label(kind, account).flatMap { $0.isEmpty ? nil : $0 }
+    }
+    private var limits: [UsageLimit] { hub.currentLimits(kind) }
+    private var primary: UsageLimit? { UsageLimit.binding(limits) }
+    private var unavailable: Bool { plan == nil && limits.isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            if detailed {
+                ForEach(limits, id: \.name) { limit in limitLine(limit) }
+                if limits.isEmpty, !unavailable {
+                    Text("Usage shows after the first chat with it.").font(.caption).foregroundStyle(.secondary).padding(.leading, 40)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, detailed ? 13 : 10)
+        .task(id: account) {
+            if hub.label(kind, account) == nil { await hub.refresh(kind, account) }
+        }
+    }
+
+    private func limitLine(_ limit: UsageLimit) -> some View {
+        let used = min(max(limit.used, 0), 1)
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(limit.name).font(.callout)
+                Text(usageResetText(limit.resets) ?? String(localized: "No reset time")).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            ProgressView(value: used).progressViewStyle(.linear).tint(usageColor(used)).frame(width: 70)
+            Text("\(Int((used * 100).rounded()))%").font(.callout.monospacedDigit()).foregroundStyle(usageColor(used)).frame(width: 42, alignment: .trailing)
+        }
+        .padding(.leading, 40)
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            AgentMark(kind: kind)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(Color(nsColor: .controlBackgroundColor)))
+                .overlay(Circle().stroke(Color(nsColor: .separatorColor), lineWidth: 0.7))
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(kind.name).font(.headline)
+                    if let plan { Text("· \(plan)").foregroundStyle(.secondary) }
+                }
+            }
+
+            Spacer(minLength: 8)
+            if unavailable {
+                if detailed { Text("Refresh failed").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Text("—").foregroundStyle(.secondary)
+            } else if !detailed, let primary {
+                // Compact: the window that runs out first, marked when it is the weekly one.
+                Text("\(Int((min(max(primary.used, 0), 1) * 100).rounded()))%" + (primary.weekly ? " " + String(localized: "weekly") : ""))
+                    .font(.body.monospacedDigit())
+                    .foregroundStyle(usageColor(primary.used))
+            }
+        }
+    }
+}
+
+private func usageColor(_ used: Double) -> Color { used > 0.85 ? .red : used > 0.6 ? .orange : .primary }
+
+/// "3일 4시간 후 · 12월 18일 (금) 오후 2:00": how long, and exactly when. A passed reset says so.
+private func usageResetText(_ date: Date?) -> String? {
+    guard let date else { return nil }
+    if date <= Date() { return String(localized: "Reset — refresh to see new usage") }
+    let when = date.formatted(.dateTime.month(.abbreviated).day().weekday(.abbreviated).hour().minute())
+    guard let left = usageTimeLeft(date) else { return nil }
+    return String(localized: "Resets in \(left) · \(when)")
+}
+
+private func usageTimeLeft(_ date: Date) -> String? {
+    let seconds = max(0, Int(date.timeIntervalSinceNow))
+    let days = seconds / 86_400
+    let hours = (seconds % 86_400) / 3_600
+    let minutes = (seconds % 3_600) / 60
+    if Locale.current.language.languageCode?.identifier == "ko" {
+        if days > 0 { return "\(days)일 \(hours)시간" }
+        if hours > 0 { return "\(hours)시간 \(minutes)분" }
+        return "\(max(minutes, 1))분"
+    }
+    if days > 0 { return "\(days)d \(hours)h" }
+    if hours > 0 { return "\(hours)h \(minutes)m" }
+    return "\(max(minutes, 1))m"
+}
+
 private struct UsageChip: View {
     let kind: AgentKind
     let noteID: Int64?
@@ -1419,8 +1768,9 @@ private struct UsageChip: View {
     var body: some View {
         let current = hub.activeAccount(kind)
         let signedOut = hub.label(kind, current) == ""
-        // The shortest window (the five-hour one) is what runs out first.
-        let used = hub.currentLimits(kind).first.map { min(max($0.used, 0), 1) }
+        // Whichever window runs out first: a nearly spent weekly limit matters more than a fresh 5-hour one.
+        let binding = UsageLimit.binding(hub.currentLimits(kind))
+        let used = binding.map { min(max($0.used, 0), 1) }
         Menu {
             ForEach(hub.accounts(kind)) { account in
                 Toggle(isOn: Binding(get: { account.id == current }, set: { if $0 { hub.select(kind, account.id) } })) {
@@ -1437,7 +1787,8 @@ private struct UsageChip: View {
                 AgentMark(kind: kind)
                 if !signedOut {
                     Text(used.map { "\(Int(($0 * 100).rounded()))%" } ?? "–").monospacedDigit()
-                        .foregroundStyle(used.map { $0 > 0.85 ? Color.red : $0 > 0.6 ? Color.orange : Color.primary } ?? Color.secondary)
+                        .foregroundStyle(used.map { usageColor($0) } ?? Color.secondary)
+                    if binding?.weekly == true { Text("weekly").font(.caption2).foregroundStyle(.secondary) }
                 }
             }
         }
@@ -1452,7 +1803,7 @@ private struct UsageChip: View {
         if signedOut { lines.append(String(localized: "Not signed in")) }
         lines += hub.currentLimits(kind).map { limit in
             "\(limit.name): \(Int((limit.used * 100).rounded()))% " + String(localized: "used") +
-                (limit.resets.map { " · " + String(localized: "Resets \($0.formatted(date: .abbreviated, time: .shortened))") } ?? "")
+                (usageResetText(limit.resets).map { " · " + $0 } ?? "")
         }
         if let context = noteID.flatMap({ hub.existingSession(kind, note: $0) })?.context {
             lines.append(String(localized: "\(context.used.formatted(.number.notation(.compactName))) of \(context.size.formatted(.number.notation(.compactName))) tokens used"))
@@ -1462,17 +1813,54 @@ private struct UsageChip: View {
     }
 }
 
-/// Each AI's mark in its own colour, for the usage row and the model menu: Claude's burst, Codex's ◎, Gemini's spark.
+/// Each AI's public brand mark, shared by the usage row and the model menu.
 struct AgentMark: View {
     let kind: AgentKind
+    var size: CGFloat = 13
 
     var body: some View {
         switch kind.id {
-        case "claude": ClaudeBurst().fill(Color(red: 0.85, green: 0.47, blue: 0.34)).frame(width: 13, height: 13)
-        case "codex": Image(systemName: "smallcircle.circle").fontWeight(.semibold).foregroundStyle(.primary)
-        case "gemini": Image(systemName: "sparkle").foregroundStyle(LinearGradient(colors: [.blue, .purple, .pink], startPoint: .bottomLeading, endPoint: .topTrailing))
+        case "claude": AgentBrandIcon(resource: "claude", size: size, fallback: AnyView(ClaudeBurst().fill(Color(red: 0.85, green: 0.47, blue: 0.34))))
+        case "codex": AgentBrandIcon(resource: "openai", size: size, fallback: AnyView(Image(systemName: "smallcircle.circle").fontWeight(.semibold).foregroundStyle(.primary)))
+        case "gemini": AgentBrandIcon(resource: "gemini", size: size, fallback: AnyView(Image(systemName: "sparkle").foregroundStyle(LinearGradient(colors: [.blue, .purple, .pink], startPoint: .bottomLeading, endPoint: .topTrailing))))
+        case "copilot": AgentBrandIcon(resource: "copilot", size: size, fallback: AnyView(Image(systemName: "person.2.fill")))
         default: Image(systemName: "sparkles")
         }
+    }
+}
+
+/// SVGs are bundled from the public Anthropic, OpenAI, Google Gemini and GitHub Copilot marks.
+/// The fallback keeps the UI usable when an older development bundle has not copied the assets yet.
+private struct AgentBrandIcon: View {
+    let resource: String
+    let size: CGFloat
+    let fallback: AnyView
+
+    var body: some View {
+        if let image = Self.image(resource, size: size) {
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else {
+            fallback.frame(width: size, height: size).accessibilityHidden(true)
+        }
+    }
+
+    /// The image carries its own point size: a menu button's label (the model picker) draws an NSImage at its
+    /// intrinsic size and ignores SwiftUI's frame, so an SVG with a large viewBox filled the whole composer.
+    @MainActor private static var cache: [String: NSImage] = [:]
+    @MainActor private static func image(_ resource: String, size: CGFloat) -> NSImage? {
+        let key = "\(resource)@\(size)"
+        if let cached = cache[key] { return cached }
+        guard let url = Bundle.main.url(forResource: resource, withExtension: "svg", subdirectory: "AgentIcons"),
+              let image = NSImage(contentsOf: url) else { return nil }
+        let natural = image.size
+        let scale = natural.width > 0 && natural.height > 0 ? min(size / natural.width, size / natural.height) : 1
+        image.size = NSSize(width: natural.width * scale, height: natural.height * scale)
+        cache[key] = image
+        return image
     }
 }
 

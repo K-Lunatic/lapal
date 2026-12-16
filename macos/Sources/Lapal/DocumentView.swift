@@ -15,6 +15,7 @@ struct NoteView: View {
     /// The replayed moment, or nil while editing.
     private var moment: Date? { recording.replaySession == nil ? nil : recording.replayMoment }
     @State private var tool = InkTool.type
+    @State private var shape = InkShape.rectangle
     /// The page a search just opened, outlined briefly.
     @State private var flashed: Int64?
     /// The search that opened the note: its pages with the text, and which one is shown. ⌘G steps through them.
@@ -41,6 +42,9 @@ struct NoteView: View {
     @State private var hoveredPage: Int64?
     @AppStorage("showingAgent") private var showingAgent = false
     @AppStorage("liveCaptions") private var showingCaptions = true
+    /// How large the note column (and so every PDF, image and ink page in it) is drawn, kept across launches.
+    @AppStorage("noteZoom") private var zoom = 1.0
+    @State private var pinch: CGFloat = 1
     @ObservedObject private var live = LiveLecture.shared
     /// Which notes to clean up, once confirmed: this one, or all of them.
     @State private var confirmingCleanUp: [Int64]?
@@ -84,6 +88,7 @@ struct NoteView: View {
                     }
                 }
                 .dropDestination(for: TLSItemReference.self) { items, _ in acceptTLS(items) }
+                ExamShelf(noteID: noteID)
                 ForEach(cleaningUp ? [] : pages.filter { $0.present(at: moment) || $0.upcoming(at: moment) }) { page in
                     pageRow(page)
                 }
@@ -117,7 +122,8 @@ struct NoteView: View {
                     }
                 }
             }
-            .frame(maxWidth: 760)
+            // Zoom widens the column rather than scaling the drawing, so taps and ink land where they show.
+            .frame(maxWidth: columnWidth)
             .padding(.horizontal, 32)
             .padding(.vertical, 40)
             .frame(maxWidth: .infinity)
@@ -157,8 +163,23 @@ struct NoteView: View {
         }
         }
         .navigationTitle(savedTitle)
+        .simultaneousGesture(MagnifyGesture()
+            .onChanged { pinch = $0.magnification }
+            .onEnded { _ in setZoom(zoom * pinch); pinch = 1 })
         .toolbar {
             ToolbarItemGroup {
+                ControlGroup {
+                    Button("Zoom Out", systemImage: "minus.magnifyingglass") { setZoom(zoom - 0.1) }
+                        .keyboardShortcut("-", modifiers: .command)
+                        .disabled(zoom <= Self.zoomRange.lowerBound + 0.001)
+                    Button { setZoom(1) } label: { Text("\(Int((zoom * pinch * 100).rounded()))%").monospacedDigit().frame(minWidth: 38) }
+                        .keyboardShortcut("0", modifiers: .command)
+                        .help("Actual size")
+                    Button("Zoom In", systemImage: "plus.magnifyingglass") { setZoom(zoom + 0.1) }
+                        .keyboardShortcut("=", modifiers: .command)
+                        .disabled(zoom >= Self.zoomRange.upperBound - 0.001)
+                }
+                .help("Zoom the note's pages (⌘+ ⌘− ⌘0, or pinch)")
                 Menu {
                     Button("Blank page") { Task { await library.addBlankPage(to: noteID) } }
                     Button("PDF, image or document…") { importing = true }
@@ -220,6 +241,7 @@ struct NoteView: View {
             HiddenShortcut("4", modifiers: .command) { tool = .highlighter }
             HiddenShortcut("5", modifiers: .command) { tool = .pencil }
             HiddenShortcut("6", modifiers: .command) { tool = .lasso }
+            HiddenShortcut("7", modifiers: .command) { tool = .shape }
             HiddenShortcut("r", modifiers: [.command, .shift]) {
                 if recording.isRecording { recording.stop() } else { recording.closeReplay(); Task { await recording.start(noteID: noteID) } }
             }
@@ -258,7 +280,7 @@ struct NoteView: View {
                 }
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf, .image] + ["pptx", "docx", "xlsx", "ppt", "doc", "odp", "hwpx"].compactMap { UTType(filenameExtension: $0) }) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf, .image, .movie, .audio] + ["pptx", "docx", "xlsx", "ppt", "doc", "odp", "hwpx", "webm"].compactMap { UTType(filenameExtension: $0) }) { result in
             if case .success(let url) = result {
                 Task {
                     let scoped = url.startAccessingSecurityScopedResource()
@@ -314,6 +336,7 @@ struct NoteView: View {
                 toolButton(.pen, "pencil.tip", "Pen", "2")
                 toolButton(.pencil, "pencil", "Pencil", "5")
                 toolButton(.highlighter, "highlighter", "Highlighter", "4")
+                toolButton(.shape, "rectangle", "Shapes", "7")
                 toolButton(.eraser, "eraser", "Eraser", "3")
                 toolButton(.lasso, "lasso", "Lasso: select, move, copy or read", "6")
             }
@@ -325,12 +348,27 @@ struct NoteView: View {
             }
             if tool.drawing {
                 Divider().frame(height: 18)
+                if tool == .shape {
+                    Menu {
+                        ForEach(InkShape.allCases, id: \.self) { choice in
+                            Button { shape = choice } label: {
+                                Label(choice.label, systemImage: choice.symbol)
+                            }
+                        }
+                    } label: {
+                        Label(shape.label, systemImage: shape.symbol)
+                            .labelStyle(.iconOnly)
+                            .frame(width: 28, height: 24)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .help("Choose a shape")
+                }
                 HStack(spacing: 6) {
                     ForEach(tool.palette, id: \.hex) { swatch in
                         Button { colors[tool.rawValue] = swatch.hex } label: {
                             Image(nsImage: swatchImage(swatch.hex))
                                 .padding(2)
-                                .overlay { if color(tool) == swatch.hex { Circle().stroke(Color.accentColor, lineWidth: 2) } }
+                                .overlay { if color(tool) == swatch.hex { Circle().stroke(Color.ink, lineWidth: 2) } }
                         }
                         .buttonStyle(.plain)
                         .help(swatch.name)
@@ -354,7 +392,7 @@ struct NoteView: View {
                 .font(.system(size: 14, weight: tool == choice ? .semibold : .regular))
                 .frame(width: 30, height: 24)
                 .foregroundStyle(tool == choice ? Color.white : Color.primary)
-                .background(tool == choice ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .background(tool == choice ? Color.ink : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -386,22 +424,16 @@ struct NoteView: View {
                     return
                 }
                 await importer.bring(item, into: target, keep: keep, library: library, recording: recording)
-            } else if let child = await importer.newNote(for: item, inside: noteID, keep: keep,
-                                                         library: library, recording: recording) {
-                let link = Block(kind: .page, pageID: child)
-                if await insertLink?(link) == true { return }
-                do {
-                    try await library.addLinkPage(link, to: noteID)
-                } catch {
-                    importer.problem = error.localizedDescription
-                }
+            } else {
+                // The new note's card appears on the repository's first page by itself (core `cards::sync`).
+                _ = await importer.newNote(for: item, inside: noteID, keep: keep, library: library, recording: recording)
             }
         }
         return true
     }
 
     private func pageRow(_ page: PageInfo) -> some View {
-        PageView(noteID: noteID, page: page, tool: tool, lineWidth: width(tool), color: color(tool),
+        PageView(noteID: noteID, page: page, tool: tool, lineWidth: width(tool), color: color(tool), inkShape: shape,
                  importPDF: { importing = true }, acceptsTLS: tlsCourseID != nil, onTLSDrop: { acceptTLS($0, into: $1, insertLink: $2) })
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { pageFrames[page.id] = $0 }
             .onDisappear { pageFrames[page.id] = nil }
@@ -411,7 +443,7 @@ struct NoteView: View {
                 if let ai = agents.working[noteID], ai.page == page.id {
                     RoundedRectangle(cornerRadius: 6).stroke(Color.purple, lineWidth: 3).padding(-4).allowsHitTesting(false)
                 } else if showingAgent, viewingPage == page.id {
-                    RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor.opacity(0.45), lineWidth: 2).padding(-4).allowsHitTesting(false)
+                    RoundedRectangle(cornerRadius: 6).stroke(Color.ink.opacity(0.45), lineWidth: 2).padding(-4).allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -422,9 +454,16 @@ struct NoteView: View {
                         .background(Color.purple, in: Capsule()).offset(x: 8, y: -12)
                 } else if showingAgent, viewingPage == page.id {
                     Label("You're here", systemImage: "eye")
-                        .font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+                        .font(.caption.weight(.semibold)).foregroundStyle(Color.ink)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(.regularMaterial, in: Capsule()).offset(x: 8, y: -12)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let ai = agents.working[noteID], ai.page == page.id {
+                    AIWorkCursor(agent: ai.agent)
+                        .padding(10)
+                        .allowsHitTesting(false)
                 }
             }
             // A page added later in the recording shows faintly until the replay reaches it.
@@ -439,7 +478,7 @@ struct NoteView: View {
             }
             .overlay {
                 if flashed == page.id {
-                    RoundedRectangle(cornerRadius: 4).stroke(Color.accentColor, lineWidth: 3).allowsHitTesting(false)
+                    RoundedRectangle(cornerRadius: 4).stroke(Color.ink, lineWidth: 3).allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -482,6 +521,19 @@ struct NoteView: View {
     }
 
     /// Scrolls to the page a search found, once the page list has it, and outlines the page for a moment.
+    static let zoomRange = 0.5...2.0
+
+    /// The column grows with zoom but never past the window, so pages never scroll sideways.
+    private var columnWidth: CGFloat {
+        let wanted = 760 * zoom * pinch
+        guard viewport.width > 0 else { return wanted }
+        return min(wanted, max(320, viewport.width - 64))
+    }
+
+    private func setZoom(_ value: Double) {
+        zoom = min(max((value * 10).rounded() / 10, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+    }
+
     private func reveal(_ proxy: ScrollViewProxy) {
         guard let target = library.reveal, target.note == noteID,
               pages.contains(where: { $0.id == target.page && $0.deleted_at == nil }) else { return }
@@ -552,6 +604,30 @@ struct NoteView: View {
     }
 }
 
+/// A non-invasive cursor/marker for streamed assistant tool calls. It never moves the user's real pointer.
+private struct AIWorkCursor: View {
+    let agent: String
+    @State private var pulsing = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "cursorarrow.click.2")
+                .font(.caption.weight(.semibold))
+                .scaleEffect(pulsing ? 1.12 : 0.9)
+            ProgressView().controlSize(.mini)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.purple.opacity(0.92), in: Capsule())
+        .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+        .accessibilityLabel(Text("\(agent) is working on this page"))
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { pulsing = true }
+        }
+    }
+}
+
 /// A filled circle in the colour. A drawn image rather than a symbol: toolbars and menus tint symbols one colour.
 func swatchImage(_ hex: String) -> NSImage {
     let colour = rgb(hex).map { NSColor(red: $0.red, green: $0.green, blue: $0.blue, alpha: 1) } ?? .black
@@ -586,6 +662,7 @@ struct PageView: View {
     let tool: InkTool
     let lineWidth: Double
     let color: String
+    let inkShape: InkShape
     let importPDF: () -> Void
     let acceptsTLS: Bool
     let onTLSDrop: ([TLSItemReference], Int64?, ((Block) async -> Bool)?) -> Bool
@@ -672,53 +749,11 @@ struct PageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if hasImage {
-                Color.white
-                    .aspectRatio(ink.width / max(imageHeight, 1), contentMode: .fit)
-                    .overlay { if let image { Image(nsImage: image).resizable() } }
-                    .overlay {
-                        GeometryReader { geometry in
-                            ZStack(alignment: .topLeading) {
-                                if tool == .type && loaded {
-                                    Color.clear.contentShape(Rectangle())
-                                        .gesture(SpatialTapGesture().onEnded { tap in
-                                            beginImageText(at: tap.location, width: geometry.size.width)
-                                        })
-                                }
-                                if let index = editingTextIndex, ink.textEvents.indices.contains(index) {
-                                    let event = ink.textEvents[index]
-                                    let scale = geometry.size.width / ink.width
-                                    TextField("Type on page", text: $imageText, axis: .vertical)
-                                        .textFieldStyle(.plain)
-                                        .font(.system(size: 24 * scale))
-                                        .foregroundStyle(.black)
-                                        .frame(width: max(100, geometry.size.width - event.x * scale - 8), alignment: .leading)
-                                        .offset(x: event.x * scale, y: event.y * scale)
-                                        .focused($imageTextFocused)
-                                        .onSubmit { imageTextFocused = false }
-                                        .onChange(of: imageText) { updateImageText() }
-                                }
-                            }
-                        }
-                    }
-            }
-            ZStack(alignment: .topLeading) {
-                if !hasImage {
-                    // A blank page is at least its paper size; text longer than that makes it longer.
-                    Color.clear.aspectRatio(ink.width / ink.height, contentMode: .fit)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    if let legacyText { Text(legacyText).textSelection(.enabled) }
-                    if !hasImage || !blocks.isEmpty {
-                        BlockEditor(noteID: noteID, blocks: $blocks, importPDF: importPDF,
-                                    repositoryPage: library.repositories[noteID] != nil ? page.id : nil)
-                    }
-                }
-                .padding(hasImage ? 24 : 48)
-            }
+            imageContent
+            pageBodyContent
             Button { importingMedia = true } label: { Label("Add image or video element", systemImage: "photo.on.rectangle") }
                 .font(.caption).buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, hasImage ? 24 : 48).padding(.bottom, 12)
-            if let problem { Text(problem).font(.caption).foregroundStyle(.red).padding(8) }
+            problemContent
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(minHeight: shownWidth > 0 ? objectsBottom * shownWidth / ink.width : 0, alignment: .top)
@@ -726,17 +761,15 @@ struct PageView: View {
         .frame(height: loaded ? nil : shownHeights[page.id], alignment: .top)
         .onGeometryChange(for: CGFloat.self, of: \.size.height) { if loaded { shownHeights[page.id] = $0 } }
         .background(.white)
-        .overlay(alignment: .topLeading) {
-            if loaded { PageObjects(blocks: $blocks, pageWidth: ink.width, interactive: tool == .type, selected: $selectedObject) }
-        }
-        .overlay { if loaded { InkLayer(document: $ink, tool: tool, lineWidth: lineWidth, color: color, onLasso: lassoAction, editingTextIndex: editingTextIndex) } }
+        .overlay(alignment: .topLeading) { objectsOverlay }
+        .overlay { inkOverlay }
         .coordinateSpace(name: page.id)
         .onPreferenceChange(TLSBlockFrames.self) { blockFrames = $0 }
         .dropDestination(for: TLSItemReference.self, action: dropTLS) { tlsTargeted = $0 && acceptsTLS && loaded }
         .dropDestination(for: RepositoryBlockDrag.self, action: dropBlocks)
         .overlay {
             if tlsTargeted {
-                RoundedRectangle(cornerRadius: 4).strokeBorder(Color.accentColor, lineWidth: 2)
+                RoundedRectangle(cornerRadius: 4).strokeBorder(Color.ink, lineWidth: 2)
                     .allowsHitTesting(false)
             }
         }
@@ -787,10 +820,7 @@ struct PageView: View {
             Task { await load() }
         }
         .onDisappear {
-            visible = false
-            finishImageText()
-            image = nil
-            Task { await save() }
+            pageDisappeared()
         }
         .task(id: SaveKey(blocks: blocks, ink: ink)) {
             recordUndo()
@@ -868,6 +898,90 @@ struct PageView: View {
             ink.textEvents.remove(at: index)
         }
         editingTextIndex = nil
+    }
+
+    private func pageDisappeared() {
+        visible = false
+        finishImageText()
+        image = nil
+        Task { await save() }
+    }
+
+    private func imageTextEditor(_ event: InkTextEvent, scale: CGFloat, availableWidth: CGFloat) -> some View {
+        TextField("Type on page", text: $imageText, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.system(size: 24 * scale))
+            .foregroundStyle(.black)
+            .frame(width: max(100, availableWidth - event.x * scale - 8), alignment: .leading)
+            .offset(x: event.x * scale, y: event.y * scale)
+            .focused($imageTextFocused)
+            .onSubmit { imageTextFocused = false }
+            .onChange(of: imageText) { updateImageText() }
+    }
+
+    @ViewBuilder private var legacyTextContent: some View {
+        if let legacyText { Text(legacyText).textSelection(.enabled) }
+    }
+
+    @ViewBuilder private var problemContent: some View {
+        if let problem { Text(problem).font(.caption).foregroundStyle(.red).padding(8) }
+    }
+
+    @ViewBuilder private var pageBlockEditor: some View {
+        if !hasImage || !blocks.isEmpty {
+            BlockEditor(noteID: noteID, blocks: $blocks, importPDF: importPDF,
+                        repositoryPage: library.repositories[noteID] != nil ? page.id : nil)
+        }
+    }
+
+    @ViewBuilder private var imageContent: some View {
+        if hasImage {
+            Color.white
+                .aspectRatio(ink.width / max(imageHeight, 1), contentMode: .fit)
+                .overlay { if let image { Image(nsImage: image).resizable() } }
+                .overlay { imageInteraction }
+        }
+    }
+
+    private var pageBodyContent: some View {
+        ZStack(alignment: .topLeading) {
+            if !hasImage {
+                Color.clear.aspectRatio(ink.width / ink.height, contentMode: .fit)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                legacyTextContent
+                pageBlockEditor
+            }
+            .padding(hasImage ? 24 : 48)
+        }
+    }
+
+    @ViewBuilder private var objectsOverlay: some View {
+        if loaded { PageObjects(blocks: $blocks, pageWidth: ink.width, interactive: tool == .type, selected: $selectedObject) }
+    }
+
+    @ViewBuilder private var inkOverlay: some View {
+        if loaded {
+            InkLayer(document: $ink, tool: tool, lineWidth: lineWidth, color: color, shape: inkShape,
+                     onLasso: lassoAction, editingTextIndex: editingTextIndex)
+        }
+    }
+
+    private var imageInteraction: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .topLeading) {
+                if tool == .type && loaded {
+                    Color.clear.contentShape(Rectangle())
+                        .gesture(SpatialTapGesture().onEnded { tap in
+                            beginImageText(at: tap.location, width: geometry.size.width)
+                        })
+                }
+                if let index = editingTextIndex, ink.textEvents.indices.contains(index) {
+                    imageTextEditor(ink.textEvents[index], scale: geometry.size.width / ink.width,
+                                    availableWidth: geometry.size.width)
+                }
+            }
+        }
     }
 
     /// Read when asked: recognition may finish after the page loaded.
@@ -1539,7 +1653,7 @@ private struct BlockRow: View {
                         Image(nsImage: subpagePicture).resizable().scaledToFill().frame(width: 100, height: 76).clipped()
                     } else {
                         Image(systemName: "doc.richtext").font(.system(size: 28)).frame(width: 100, height: 76)
-                            .background(Color.accentColor.opacity(0.08))
+                            .background(Color.ink.opacity(0.08))
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(block.pageID.flatMap(library.title(of:)) ?? "Missing page").font(.headline).lineLimit(1)
@@ -1569,10 +1683,10 @@ private struct BlockRow: View {
             }
         }
         .buttonStyle(.plain)
-        .background(linkSelected ? Color.accentColor.opacity(0.08) : .white, in: RoundedRectangle(cornerRadius: 14))
+        .background(linkSelected ? Color.ink.opacity(0.08) : .white, in: RoundedRectangle(cornerRadius: 14))
         .overlay {
             RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(linkSelected ? Color.accentColor : .black.opacity(0.11))
+                .strokeBorder(linkSelected ? Color.ink : .black.opacity(0.11))
                 .allowsHitTesting(false)
         }
         .task(id: block.pageID) {
@@ -1685,7 +1799,7 @@ struct SlashMenu: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(index == 0 ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                    .background(index == 0 ? Color.ink.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 5))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1985,7 +2099,7 @@ struct FormatBar: View {
         let on = target.style?[keyPath: path] == true
         return Button { target.change { $0[keyPath: path] = on ? nil : true } } label: {
             Image(systemName: symbol).frame(width: 22, height: 20)
-                .background(on ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                .background(on ? Color.ink.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.borderless)
         .keyboardShortcut(key, modifiers: .command)

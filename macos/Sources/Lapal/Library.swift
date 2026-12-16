@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -125,6 +126,8 @@ func core(_ arguments: [String], body: Data) async throws -> String {
     @Published private(set) var pagesVersion = 0
     /// Page saves running now; clean-up waits for them so it doesn't race an open page.
     var savesInFlight = 0
+    /// A burst of assistant edits should refresh the sidebar once, not once per changed block.
+    private var assistantReload: Task<Void, Never>?
     /// Pages an assistant changed through the MCP server (core/src/mcp.rs); open pages among them reload.
     @Published private(set) var assistantEdits = AssistantEdits()
     struct AssistantEdits: Equatable { var version = 0; var pages: Set<Int64> = []; var recordings = false }
@@ -438,6 +441,22 @@ func core(_ arguments: [String], body: Data) async throws -> String {
         pagesChanged()
     }
 
+    /// The sound of a lecture video or an audio file becomes a recording of the note, so it is transcribed on this Mac
+    /// like a recording made here (and can be saved as its own transcript note).
+    private func keepAudio(of url: URL, in noteID: Int64) async throws {
+        guard let recording = RecordingController.current else { return }
+        if url.pathExtension.lowercased() == "m4a" {
+            try recording.importLectureAudio(url, noteID: noteID)
+            return
+        }
+        guard #available(macOS 15, *), let export = AVAssetExportSession(asset: AVURLAsset(url: url), presetName: AVAssetExportPresetAppleM4A)
+        else { throw coreError(String(localized: "Audio extraction is unavailable.")) }
+        let audio = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at: audio) }
+        try await export.export(to: audio, as: .m4a)
+        try recording.importLectureAudio(audio, noteID: noteID)
+    }
+
     /// Imports a PDF (one page per PDF page, each stored as its own file and loaded only when shown) or a file.
     @discardableResult
     func importFile(into noteID: Int64, from url: URL) async -> Bool {
@@ -445,9 +464,17 @@ func core(_ arguments: [String], body: Data) async throws -> String {
         do {
             let added: [String]
             let ext = url.pathExtension.lowercased()
-            if ["mp4", "webm"].contains(ext) {
-                let asset = try await core(["media-import", url.path])
-                try await addLinkPage(Block(kind: .embed, text: "asset:" + asset), to: noteID)
+            if ["mp4", "webm", "mov", "m4v"].contains(ext) {
+                if ["mp4", "webm"].contains(ext) {
+                    let asset = try await core(["media-import", url.path])
+                    try await addLinkPage(Block(kind: .embed, text: "asset:" + asset), to: noteID)
+                }
+                try await keepAudio(of: url, in: noteID)
+                return true
+            }
+            if ["m4a", "mp3", "wav", "aac", "caf", "aiff", "aif"].contains(ext) {
+                try await keepAudio(of: url, in: noteID)
+                status = String(localized: "Added the audio as a recording; its transcript is being made on this Mac.")
                 return true
             }
             if ["pptx", "docx", "xlsx", "ppt", "doc", "odp"].contains(ext) {
@@ -734,7 +761,8 @@ func core(_ arguments: [String], body: Data) async throws -> String {
         var offset = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
         struct Edit: Decodable { let note: Int64?; let page: Int64?; let recording: String? }
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(1))
+            // Keep the open page close to the assistant's tool stream without rebuilding the whole library.
+            try? await Task.sleep(for: .milliseconds(250))
             guard let handle = FileHandle(forReadingAtPath: path) else { continue }
             defer { try? handle.close() }
             let size = Int((try? handle.seekToEnd()) ?? 0)
@@ -745,13 +773,24 @@ func core(_ arguments: [String], body: Data) async throws -> String {
             let edits = data[..<end].split(separator: UInt8(ascii: "\n")).compactMap { try? JSONDecoder().decode(Edit.self, from: Data($0)) }
             assistantEdits = AssistantEdits(version: assistantEdits.version + 1, pages: Set(edits.compactMap(\.page)),
                                             recordings: edits.contains { $0.recording != nil })
-            pagesChanged()
+            pagesChanged(reloadLibrary: edits.contains { $0.page == 0 })
+            // Pages an AI brought in (a TLS file, a PDF) get their text read too, so search, preparation and exams see
+            // them; pages that already have text are skipped.
+            let added = Dictionary(grouping: edits.compactMap { e in e.note.flatMap { n in e.page.map { (n, $0) } } }, by: \.0)
+                .mapValues { Set($0.map(\.1)) }
+            if !added.isEmpty { Task { for (note, pages) in added { await recognizeText(in: note, only: pages) } } }
         }
     }
 
-    private func pagesChanged() {
+    private func pagesChanged(reloadLibrary: Bool = true) {
         pagesVersion += 1
-        Task { await reload() }
+        guard reloadLibrary else { return }
+        assistantReload?.cancel()
+        assistantReload = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            await self.reload()
+        }
     }
 
     /// Splits the PDF into single-page files and appends each as a page. On failure, pages already added are removed.
@@ -1093,6 +1132,12 @@ struct RootView: View {
                     .tag(SidebarItem.tls)
                 Label("Calendar", systemImage: "calendar")
                     .tag(SidebarItem.calendar)
+                Button { BrowserHub.shared.open("", asTab: true) } label: {
+                    Label(BrowserHub.shared.tabs.isEmpty ? String(localized: "Browser") : String(localized: "Browser (\(BrowserHub.shared.tabs.count))"),
+                          systemImage: "safari")
+                }
+                .buttonStyle(.plain)
+                .help("Open a browser tab in Lapal (⌘T). Pages can be added to notes.")
                 Label(recording.isRecording ? "Recording…" : "Recordings & devices",
                       systemImage: recording.isRecording ? "record.circle.fill" : "waveform")
                     .tag(SidebarItem.devices)
@@ -1125,7 +1170,22 @@ struct RootView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     AgentUsageFooter(noteID: { if case .note(let id) = library.selection { return id } else { return nil } }())
                     if recording.transcriptionsLeft > 0 {
-                        Label("Transcribing recordings… \(recording.transcriptionsLeft) left", systemImage: "waveform")
+                        Label("Transcribing recordings… \(recording.transcriptionsLeft) queued", systemImage: "waveform")
+                            .symbolEffect(.pulse, options: .repeating)
+                        if let current = recording.transcriptionCurrent,
+                           let session = recording.sessions.first(where: { $0.id == current }) {
+                            Text("Current: \(session.startedAt.formatted(date: .abbreviated, time: .shortened)) · partial results update here")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        DisclosureGroup("Work queue") {
+                            ForEach(recording.transcriptionQueue, id: \.self) { id in
+                                let session = recording.sessions.first(where: { $0.id == id })
+                                Label(session?.startedAt.formatted(date: .abbreviated, time: .shortened) ?? id.uuidString,
+                                      systemImage: id == recording.transcriptionCurrent ? "arrowtriangle.right.fill" : "clock")
+                                    .font(.caption2)
+                            }
+                        }
                     }
                     Text("On this Mac · \(ByteCountFormatter.string(fromByteCount: library.storageBytes, countStyle: .file))")
                 }
@@ -1175,6 +1235,40 @@ struct RootView: View {
             // launch's "open a window" event (it runs as the same app), leaving the app with no window.
             try? await Task.sleep(for: .seconds(5))
             Thread.detachNewThread { warmUpRecognizer() }
+        }
+        .task { await DevSnapshot.runIfAsked { library.selection = $0 } }
+        .onReceive(NotificationCenter.default.publisher(for: .lapalGo)) { notice in
+            switch notice.object as? String {
+            case "calendar": library.selection = .calendar
+            case "tls": library.selection = .tls
+            case "devices": library.selection = .devices
+            case let place? where place.hasPrefix("note:"):
+                if let id = Int64(place.dropFirst(5)) { Task { await library.reload(); library.selection = .note(id) } }
+            case "newNote": Task { if let id = await library.create() { library.selection = .note(id) } }
+            case "record":
+                if recording.isRecording { recording.stop() }
+                else {
+                    let note: Int64? = if case .note(let id) = library.selection { id } else { nil }
+                    Task { await recording.start(noteID: note) }
+                }
+            default: break
+            }
+        }
+        // Notes inside notes show as cards in them (core `cards::sync`); checked once at start.
+        .task { _ = try? await core(["notes-sync-cards"]); await library.reload() }
+        .task { await DailyReport.follow { library.selection = .calendar } }
+        .task {
+            // Catch up once: pages that came in without their text (from an AI, or before this was done) get it read.
+            try? await Task.sleep(for: .seconds(45))
+            for note in library.notes where note.deleted_at == nil { await library.recognizeText(in: note.id) }
+        }
+        .task {
+            // Deadlines in new TLS notices and freshly transcribed lectures reach the calendar without opening it.
+            try? await Task.sleep(for: .seconds(30))
+            while !Task.isCancelled {
+                _ = try? await core(["calendar-scan"])
+                try? await Task.sleep(for: .seconds(3 * 3600))
+            }
         }
     }
 }

@@ -47,12 +47,16 @@ if [ -n "${LAPAL_UPDATE_KEY:-}" ]; then plutil -replace LapalUpdateKey -string "
 if [ -n "${LAPAL_EARLY_FEED:-}" ]; then plutil -replace LapalEarlyFeed -string "$LAPAL_EARLY_FEED" "$plist"; fi
 if [ -n "${LAPAL_CHANNEL:-}" ]; then plutil -replace LapalChannel -string "$LAPAL_CHANNEL" "$plist"; fi
 cp -R Resources/*.lproj "$bundle/Contents/Resources/"
+cp -R Resources/AgentIcons "$bundle/Contents/Resources/AgentIcons"
 cp Resources/cohere_transcribe.py "$bundle/Contents/Resources/"
 cp icon/AppIcon.icns "$bundle/Contents/Resources/AppIcon.icns"
 # Turtleneck ships inside the app (package.sh fetches the checked release); an installed Turtleneck still wins.
 if [ -n "${LAPAL_TURTLENECK_BUNDLE:-}" ]; then ditto "$LAPAL_TURTLENECK_BUNDLE" "$bundle/Contents/Resources/Turtleneck"; fi
+# Turtleneck's peer mesh daemon (optional): without it the Sharing settings say it is not installed.
+if [ -n "${LAPAL_MESH_BIN:-}" ]; then cp "$LAPAL_MESH_BIN" "$bundle/Contents/Resources/turtleneck-mesh"; fi
 xattr -cr "$bundle"
 codesign --force --sign - "$bundle/Contents/Resources/lapal-core"
+if [ -f "$bundle/Contents/Resources/turtleneck-mesh" ]; then codesign --force --sign - "$bundle/Contents/Resources/turtleneck-mesh"; fi
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
 if [ "$#" -eq 0 ]; then rm -rf "$output"; fi

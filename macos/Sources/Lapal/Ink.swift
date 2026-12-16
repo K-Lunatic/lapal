@@ -2,9 +2,9 @@ import AppKit
 import SwiftUI
 
 enum InkTool: String, Hashable, CaseIterable {
-    case type, pen, pencil, highlighter, eraser, lasso
+    case type, pen, pencil, highlighter, shape, eraser, lasso
 
-    var drawing: Bool { self == .pen || self == .pencil || self == .highlighter }
+    var drawing: Bool { self == .pen || self == .pencil || self == .highlighter || self == .shape }
 
     /// Colours offered for the tool; the first is the default.
     var palette: [(name: String, hex: String)] {
@@ -17,6 +17,29 @@ enum InkTool: String, Hashable, CaseIterable {
     var widths: ClosedRange<Double> { self == .highlighter ? 8...40 : 1...8 }
 
     var defaultWidth: Double { self == .highlighter ? 16 : self == .pencil ? 2 : 2.5 }
+}
+
+/// Geometric paths are stored as ordinary ink points, so they remain editable, replayable and available to AI.
+enum InkShape: String, CaseIterable, Hashable {
+    case rectangle, ellipse, line, arrow
+
+    var label: LocalizedStringKey {
+        switch self {
+        case .rectangle: "Rectangle"
+        case .ellipse: "Ellipse"
+        case .line: "Line"
+        case .arrow: "Arrow"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .rectangle: "rectangle"
+        case .ellipse: "oval"
+        case .line: "line.diagonal"
+        case .arrow: "arrow.up.right"
+        }
+    }
 }
 
 /// The part of the page inside a lasso loop as a picture for text recognition: the PDF or image under it
@@ -100,12 +123,14 @@ struct InkLayer: View {
     let tool: InkTool
     let lineWidth: Double
     let color: String
+    var shape: InkShape = .rectangle
     /// Read, copy or add as a picture the area inside a lasso loop (page coordinates).
     var onLasso: (LassoAction, [InkPoint]) -> Void = { _, _ in }
     var editingTextIndex: Int? = nil
     @EnvironmentObject private var recording: RecordingController
     /// The stroke being drawn; committed to `document` when the drag ends so the page is not rebuilt per point.
     @State private var current: InkStroke?
+    @State private var shapeStart: InkPoint?
     @State private var history: [[InkStroke]] = []
     @State private var lasso: [InkPoint] = []
     /// The closed lasso loop and the strokes inside it, which can then be dragged elsewhere or deleted.
@@ -234,6 +259,13 @@ struct InkLayer: View {
                     }
                     current?.points.append(point)
                     current?.pointTimes.append(time.timeIntervalSince1970)
+                case .shape:
+                    if shapeStart == nil { shapeStart = point }
+                    guard let start = shapeStart else { return }
+                    let points = shapePoints(shape, from: start, to: point)
+                    current = InkStroke(points: points, width: lineWidth, color: color,
+                                        pointTimes: Array(repeating: time.timeIntervalSince1970, count: points.count),
+                                        createdAt: time, style: nil)
                 case .eraser:
                     if current == nil { current = InkStroke(points: [], width: 0, color: "") ; checkpoint() }
                     // Marked, not deleted: replays of earlier recordings still show the stroke, this one shows it erased.
@@ -277,7 +309,7 @@ struct InkLayer: View {
                     picked = (loop, inside)
                     return
                 }
-                defer { current = nil }
+                defer { current = nil; shapeStart = nil }
                 guard tool.drawing, let stroke = current, !stroke.points.isEmpty else { return }
                 checkpoint()
                 document.strokes.append(stroke)
@@ -355,5 +387,29 @@ struct InkLayer: View {
 
     private func distance(_ lhs: InkPoint, _ rhs: InkPoint) -> Double {
         ((lhs.x - rhs.x) * (lhs.x - rhs.x) + (lhs.y - rhs.y) * (lhs.y - rhs.y)).squareRoot()
+    }
+
+    private func shapePoints(_ kind: InkShape, from start: InkPoint, to end: InkPoint) -> [InkPoint] {
+        let left = min(start.x, end.x), right = max(start.x, end.x)
+        let top = min(start.y, end.y), bottom = max(start.y, end.y)
+        switch kind {
+        case .line: return [start, end]
+        case .arrow:
+            let angle = atan2(end.y - start.y, end.x - start.x)
+            let size = max(10, min(28, distance(start, end) * 0.18))
+            let a = InkPoint(x: end.x - cos(angle - .pi / 6) * size, y: end.y - sin(angle - .pi / 6) * size)
+            let b = InkPoint(x: end.x - cos(angle + .pi / 6) * size, y: end.y - sin(angle + .pi / 6) * size)
+            return [start, end, a, end, b]
+        case .rectangle:
+            return [InkPoint(x: left, y: top), InkPoint(x: right, y: top), InkPoint(x: right, y: bottom),
+                    InkPoint(x: left, y: bottom), InkPoint(x: left, y: top)]
+        case .ellipse:
+            let center = InkPoint(x: (left + right) / 2, y: (top + bottom) / 2)
+            let rx = max(0.5, (right - left) / 2), ry = max(0.5, (bottom - top) / 2)
+            return (0...40).map { step in
+                let angle = Double(step) / 40 * 2 * .pi
+                return InkPoint(x: center.x + cos(angle) * rx, y: center.y + sin(angle) * ry)
+            }
+        }
     }
 }

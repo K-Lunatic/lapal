@@ -108,13 +108,21 @@ pub(super) fn run(
         }
     }
     if input["action"] == "concepts" {
-        let topics: Vec<_> = found
+        // In teaching order: by where each concept first appears in the sources (notes in order, pages, then
+        // recordings), so the student can pick a stretch of the course; the first place is shown beside it.
+        let order: std::collections::HashMap<&str, usize> = source["sections"].as_array().into_iter().flatten().enumerate()
+            .filter_map(|(i, s)| Some((s["location"].as_str()?, i))).collect();
+        let mut topics: Vec<(usize, Value)> = found
             .iter()
             .map(|(name, locations)| {
                 let recordings = locations.iter().filter(|l| l.contains("녹음 ")).count();
-                json!({"name":name,"pages":locations.len()-recordings,"minutes":recordings})
+                let first = locations.iter().filter_map(|l| order.get(l.as_str()).map(|i| (*i, l.clone()))).min();
+                (first.as_ref().map_or(usize::MAX, |f| f.0),
+                 json!({"name":name,"pages":locations.len()-recordings,"minutes":recordings,"first":first.map(|f| f.1)}))
             })
             .collect();
+        topics.sort_by(|a, b| a.0.cmp(&b.0));
+        let topics: Vec<Value> = topics.into_iter().map(|(_, t)| t).collect();
         return Ok(json!({"key":key,"topics":topics,"pending":pending}));
     }
     ensure!(

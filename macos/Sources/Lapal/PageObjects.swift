@@ -85,11 +85,11 @@ private struct FloatingEmbed: View {
                 }
             }
             .overlay {
-                if isSelected { RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: 2.5).allowsHitTesting(false) }
+                if isSelected { RoundedRectangle(cornerRadius: 6).stroke(Color.ink, lineWidth: 2.5).allowsHitTesting(false) }
             }
             .overlay(alignment: .bottomTrailing) {
                 if isSelected {
-                    Circle().fill(Color.accentColor).overlay(Circle().stroke(.white, lineWidth: 2))
+                    Circle().fill(Color.ink).overlay(Circle().stroke(.white, lineWidth: 2))
                         .frame(width: 14, height: 14).offset(x: 7, y: 7)
                         .gesture(DragGesture(minimumDistance: 1)
                             .onChanged { resizing = $0.translation.width }

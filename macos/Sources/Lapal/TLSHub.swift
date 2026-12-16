@@ -34,7 +34,7 @@ struct TLSHub: View {
     @State private var approving: [TLSFeed.File] = []
     @State private var approvingReady: [TLSFeed.File] = []
     @AppStorage("lectureKeep") private var keepDefault = LectureKeep.transcript.rawValue
-    private var lectureKeep: LectureKeep { keepDefault == LectureKeep.audio.rawValue ? .audio : .transcript }
+    private var lectureKeep: LectureKeep { LectureKeep(rawValue: keepDefault) ?? .transcript }
 
     enum Kind: String, CaseIterable { case all, notices, files, lectures, assignments }
     /// Files by where they are: on this Mac, or only listed on TLS.
@@ -160,7 +160,7 @@ struct TLSHub: View {
             if let file = downloadable(entry, feed: feed) {
                 Button { tick(entry, feed: feed) } label: {
                     Image(systemName: picked.contains(file.id) ? "checkmark.square.fill" : "square")
-                        .foregroundStyle(picked.contains(file.id) ? Color.accentColor : .secondary)
+                        .foregroundStyle(picked.contains(file.id) ? Color.ink : .secondary)
                 }
                 .buttonStyle(.plain)
                 .help("Shift-click to select a range")
@@ -235,9 +235,9 @@ struct TLSHub: View {
             if let lecture = feed.lectures.first(where: { $0.id == entry.id }) {
                 if let video = feed.video(for: lecture) {
                     Button("Import video") { Task { await bring(.file(video), course: lecture.courseId, keep: .video) } }.disabled(working != nil)
-                } else if lecture.completed == true {
+                } else {
                     Menu {
-                        ForEach([LectureKeep.transcript, .audio], id: \.self) { keep in
+                        ForEach(LectureKeep.allCases, id: \.self) { keep in
                             Button(keep.label) { Task { keepDefault = keep.rawValue; await bring(.lecture(lecture), course: lecture.courseId, keep: keep) } }
                         }
                     } label: {
@@ -247,9 +247,6 @@ struct TLSHub: View {
                     }
                     .fixedSize()
                     .disabled(working != nil)
-                } else {
-                    Text("Only watched lectures").font(.caption).foregroundStyle(.secondary)
-                        .help("Turtleneck takes a lecture only after TLS records it as watched to the end.")
                 }
             }
         default:
@@ -271,6 +268,7 @@ struct TLSHub: View {
         defer { syncing = false }
         do {
             _ = try await core(["turtleneck-sync"] + (force ? ["--force"] : []))
+            _ = try? await core(["calendar-scan"])
             await store.load(again: true)
             problem = store.problem
         } catch {
@@ -444,8 +442,6 @@ enum TLSItem {
         switch self {
         case .file(let file) where file.status == "PROHIBITED":
             String(localized: "TLS does not allow downloading \(file.title).")
-        case .lecture(let lecture) where lecture.completed != true:
-            String(localized: "Turtleneck takes a lecture only after TLS records it as watched to the end.")
         default: nil
         }
     }
@@ -550,9 +546,6 @@ struct TLSItemReference: Codable, Hashable, Transferable {
     private func begin(_ item: TLSItem, keep: LectureKeep) -> Bool {
         guard working == nil else { return false }
         problem = item.unavailable
-        if case .lecture = item, keep == .video {
-            problem = String(localized: "Turtleneck keeps lecture audio, not whole videos.")
-        }
         guard problem == nil else { return false }
         working = String(localized: "Adding \(item.title)…")
         return true
@@ -580,10 +573,11 @@ struct TLSItemReference: Codable, Hashable, Transferable {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 if file.isVideo {
+                    // Importing a video into a note also keeps its sound as a recording (transcribed on this Mac).
                     if keep == .video {
-                        guard await library.importFile(into: note, from: url) else { problem = library.status; return }
+                        if !(await library.importFile(into: note, from: url)) { problem = library.status }
+                        return
                     }
-                    // A kept video also becomes a recording, so its transcript is stored once and studied like any lecture.
                     guard #available(macOS 15, *), let export = AVAssetExportSession(asset: AVURLAsset(url: url), presetName: AVAssetExportPresetAppleM4A)
                     else { throw coreError(String(localized: "Audio extraction is unavailable.")) }
                     let audio = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
@@ -598,19 +592,29 @@ struct TLSItemReference: Codable, Hashable, Transferable {
                 problem = error.localizedDescription
             }
         case .lecture(let lecture):
-            await keepLecture(lecture, keep, into: note, recording: recording)
+            await keepLecture(lecture, keep, into: note, library: library, recording: recording)
         }
     }
 
-    /// One watched lecture through Turtleneck (it refuses unwatched ones); audio becomes a recording of the note,
-    /// transcript-only writes the words into it.
-    private func keepLecture(_ lecture: TLSFeed.Lecture, _ keep: LectureKeep, into note: Int64, recording: RecordingController) async {
-        working = String(localized: "Getting the audio of \(lecture.title) through Turtleneck…")
-        struct Saved: Decodable { let status: String; let localPath: String?; let reason: String? }
+    /// One lecture through Turtleneck. Video is imported as a media page, while audio and transcript
+    /// use the same on-device recording/transcription flow as watched lectures.
+    private func keepLecture(_ lecture: TLSFeed.Lecture, _ keep: LectureKeep, into note: Int64,
+                             library: NoteLibrary, recording: RecordingController) async {
+        working = String(localized: "Downloading \(lecture.title)…")
+        struct Saved: Decodable { let localPath: String }
         do {
-            let saved = try JSONDecoder().decode(Saved.self, from: Data(await core(["turtleneck-lecture-audio", lecture.id]).utf8))
-            guard saved.status == "SAVED", let path = saved.localPath else { problem = saved.reason ?? saved.status; return }
-            await saveAudio(URL(fileURLWithPath: path), title: lecture.title, keep: keep, note: note, recording: recording)
+            let mode = keep == .video ? "video" : "audio"
+            let saved = try JSONDecoder().decode(Saved.self, from: Data(await core(["turtleneck-lecture-media", lecture.id, mode]).utf8))
+            let url = URL(fileURLWithPath: saved.localPath)
+            defer { try? FileManager.default.removeItem(at: url) }
+            if keep == .video {
+                guard await library.importFile(into: note, from: url) else {
+                    problem = library.status
+                    return
+                }
+            } else {
+                await saveAudio(url, title: lecture.title, keep: keep, note: note, recording: recording)
+            }
         } catch { problem = error.localizedDescription }
     }
 

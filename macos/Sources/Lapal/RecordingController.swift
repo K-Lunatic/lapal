@@ -170,8 +170,12 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
         URL(fileURLWithPath: lapalDirectory).appendingPathComponent("recordings", isDirectory: true)
     }
 
+    /// The app's recorder, for code that brings in audio from elsewhere (a lecture video put into a note).
+    static weak var current: RecordingController?
+
     override init() {
         super.init()
+        Self.current = self
         refreshSessions()
         timelineClock = { [weak self] in
             (Thread.isMainThread ? MainActor.assumeIsolated { self?.timelineNow() } : nil) ?? Date()
@@ -322,10 +326,16 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
         updated.transcribed = transcribed
         try JSONEncoder().encode(updated).write(to: manifest, options: .atomic)
         refreshSessions()
+        if transcribed, let noteID = updated.noteID {
+            StudyPreparation.shared.noteContentDidChange(noteID)
+        }
     }
 
     /// Finished recordings speech recognition has not read yet; 0 when none or while it is not running.
     @Published private(set) var transcriptionsLeft = 0
+    /// The visible queue/current item for the recordings footer and task popover.
+    @Published private(set) var transcriptionQueue: [UUID] = []
+    @Published private(set) var transcriptionCurrent: UUID?
     private var transcription: Task<Void, Never>?
     private var cohereProcess: Process?
     private var transcriptionRun = 0
@@ -366,26 +376,39 @@ final class RecordingController: NSObject, ObservableObject, AVAudioPlayerDelega
         // Lectures are in the language the Mac is set to.
         let locale = Locale(identifier: Locale.preferredLanguages.first ?? "ko-KR")
         while !Task.isCancelled, !isRecording {
-            let pending = sessions.filter { !$0.transcribed && $0.transcript.isEmpty && !failed.contains($0.id) }
+            let pending = sessions.filter { !$0.transcribed && !failed.contains($0.id) }
             transcriptionsLeft = pending.count
+            transcriptionQueue = pending.map(\.id)
             guard let session = pending.first else { break }
+            transcriptionCurrent = session.id
             var offset = 0.0
             var files: [(url: URL, offset: Double)] = []
             for segment in session.segments {
                 files.append((audioURL(session, segment), offset))
                 offset += segment.duration
             }
+            let sessionID = session.id
             do {
-                let lines = try await transcribeSpeech(files, locale: locale)
+                let lines = try await transcribeSpeech(files, locale: locale) { [weak self] partial in
+                    guard !partial.isEmpty else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, !Task.isCancelled else { return }
+                        let segments = partial.map { TranscriptSegment(start: $0.start, end: $0.end, text: $0.text, engine: "apple-speech-partial") }
+                        try? self.saveTranscript(segments, for: sessionID, transcribed: false)
+                        self.refreshSessions()
+                    }
+                }
                 guard !Task.isCancelled else { break }
                 try saveTranscript(lines.map { TranscriptSegment(start: $0.start, end: $0.end, text: $0.text, engine: "apple-speech") },
-                                   for: session.id, transcribed: true)
+                                   for: sessionID, transcribed: true)
             } catch {
                 failed.insert(session.id)
                 status = String(localized: "Transcription failed: \(error.localizedDescription)")
             }
         }
         transcriptionsLeft = 0
+        transcriptionQueue = []
+        transcriptionCurrent = nil
     }
 
     /// Runs the optional 2B model only on a finished recording; starting a new recording terminates it.

@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub(super) const GUIDANCE: &str = "Write self-contained questions grounded in the cited material. Check the answer independently, including calculations, boundary conditions and whether exactly one option is right for a single-choice question. Vary what the student has to work out: changing option order, examples, wording or decoration does not make an equivalent question new. Use a diagram, image, table, formula or code panel only when the question actually asks the student to use that panel. A definition or rule can be tested with text alone. For a graph or tree problem specify the relevant nodes, edges, weights, direction, start node or conventions and ensure the answer follows from the displayed data. Before assembling, compare all selected candidates for equivalent reasoning, contradictions and answers given away by other questions. If there are too few sound candidates, report the shortfall honestly.";
+pub(super) const GUIDANCE: &str = "Write self-contained questions grounded in the cited material. Check the answer independently, including calculations, boundary conditions and whether exactly one option is right for a single-choice question. Vary what the student has to work out: changing option order, examples, wording or decoration does not make an equivalent question new. Use a diagram, image, table, formula or code panel only when the question actually asks the student to use that panel. A definition or rule can be tested with text alone. For a graph or tree problem specify the relevant nodes, edges, weights, direction, start node or conventions and ensure the answer follows from the displayed data. A Mermaid visual is accepted only as a real source-grounded graph/flow with its nodes and edges shown, not as a placeholder. Before assembling, compare all selected candidates for equivalent reasoning, contradictions and answers given away by other questions. If there are too few sound candidates, report the shortfall honestly.";
 
 pub(super) fn submitted_questions(event: &Value) -> impl Iterator<Item = &Value> {
     [&event["questions"], &event["data"]["questions"]].into_iter()
@@ -122,7 +122,10 @@ pub(super) fn review<'a>(questions: impl IntoIterator<Item = &'a Value>) -> Vec<
             issues.push(json!({"questionId": id, "issue": "unspecified_subject"}));
         }
 
-        let visual = question["visual"]["kind"].as_str();
+        // Mermaid is a self-contained diagram source.  Treat it as a diagram
+        // for cue matching so a graph question cannot pass with an unrelated
+        // visual kind.
+        let visual = question["visual"]["kind"].as_str().map(|kind| if kind == "mermaid" { "diagram" } else { kind });
         let images = question["images"].as_array().is_some_and(|images| !images.is_empty());
         let code = question["code"].as_str().is_some_and(|code| !code.trim().is_empty());
         let referenced = referenced_material(stem);
@@ -208,6 +211,8 @@ mod tests {
             json!({"id": "e", "question": "자료의 해당 구조에서 가장 직접적으로 확인되는 기본 동작은?",
                 "visual": {"kind": "code"}}),
             json!({"id": "f", "question": "다음 코드의 출력은?", "code": "print(1)"}),
+            json!({"id": "g", "question": "다음 그래프에서 A에서 C까지의 경로는?",
+                "visual": {"kind": "mermaid", "content": "graph TD\n A --> B\n B --> C"}}),
         ];
         assert_eq!(review(&questions), vec![
             json!({"questionId": "b", "issue": "duplicate_stem", "duplicateOf": "a"}),

@@ -154,7 +154,7 @@ private struct FlowChips: View {
                     Text(NewRepositorySheet.plainName(course)).lineLimit(1).font(.callout)
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(on ? Color.accentColor : Color.secondary.opacity(0.12), in: Capsule())
+                        .background(on ? Color.ink : Color.secondary.opacity(0.12), in: Capsule())
                         .foregroundStyle(on ? .white : .primary)
                 }
                 .buttonStyle(.plain)
@@ -215,7 +215,7 @@ struct RepositoryBanner: View {
                 }
             }
             .padding(14)
-            .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
             .sheet(isPresented: $planning) {
                 ExamPlanSheet(repository: repository) { prompt in openAI(prompt) }
             }
@@ -237,6 +237,8 @@ private struct ExamPlanSheet: View {
     struct Topic: Decodable, Identifiable {
         let name: String
         let pages, minutes: Int
+        /// Where it first appears; topics come in that (teaching) order.
+        let first: String?
         var id: String { name }
     }
     struct Result: Decodable {
@@ -272,7 +274,7 @@ private struct ExamPlanSheet: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let pending, pending == draft.document, let previous = draft.lastPrompt {
                 Button("Resume unfinished exam") {
-                    start(String(localized: "Continue this exam with turtleneck_study status on note_id \(repository.id). Keep saved work. Do not send a new request. Original plan: \(previous)"))
+                    start(AgentPrompt.labeled(String(localized: "Continue the unfinished exam"), String(localized: "Continue this exam with turtleneck_study status on note_id \(repository.id). Keep saved work. Do not send a new request. Original plan: \(previous)")))
                     dismiss()
                 }.disabled(busy || chatBusy)
             }
@@ -294,7 +296,10 @@ private struct ExamPlanSheet: View {
                     if on { draft.chosen.insert(topic.name) } else { draft.chosen.remove(topic.name) }
                 })) {
                     HStack {
-                        Text(topic.name)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(topic.name)
+                            if let first = topic.first { Text(first).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                        }
                         Spacer()
                         if topic.pages > 0 { Label("\(topic.pages) pages", systemImage: "doc.text") }
                         if topic.minutes > 0 { Label("\(topic.minutes) clips", systemImage: "waveform") }
@@ -377,7 +382,7 @@ private struct ExamPlanSheet: View {
             draft.document = doc
             draft.lastPrompt = prompt
             save()
-            start(prompt)
+            start(AgentPrompt.labeled(String(localized: "Exam by concept: \(valid.count) concepts, \(draft.count) questions"), prompt))
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
