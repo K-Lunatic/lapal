@@ -1175,7 +1175,8 @@ private struct AgentChat: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(.secondary)
         }
-        .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
         .disabled(session.busy)
         .help("AI, model, effort and fast mode")
     }

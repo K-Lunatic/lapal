@@ -988,6 +988,15 @@ private struct SidebarNoteDrag: Codable, Transferable {
 }
 
 struct RootView: View {
+    @AppStorage("showingAgent") private var agentVisible = false
+    @State private var columns: NavigationSplitViewVisibility = .automatic
+    @State private var compactWindow = false
+    @State private var restoreSidebar = false
+
+    private var needsRoomForChat: Bool {
+        guard case .note = library.selection else { return false }
+        return compactWindow && agentVisible
+    }
     @StateObject private var library = NoteLibrary()
     @EnvironmentObject private var recording: RecordingController
     @State private var confirmingDelete: NoteSummary?
@@ -1082,7 +1091,7 @@ struct RootView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             List(selection: sidebarSelection) {
                 if library.search.isEmpty, !library.favoriteNotes.isEmpty {
                     Section("Favorites") {
@@ -1208,6 +1217,25 @@ struct RootView: View {
             }
         }
         .frame(minWidth: 760, minHeight: 560)
+        .onGeometryChange(for: Bool.self, of: { $0.size.width < 1040 }) {
+            compactWindow = $0
+        }
+        .onChange(of: needsRoomForChat, initial: true) { _, narrow in
+            if narrow && columns != .detailOnly {
+                restoreSidebar = true
+                columns = .detailOnly
+            } else if !narrow && restoreSidebar {
+                restoreSidebar = false
+                columns = .all
+            }
+        }
+        .onChange(of: columns) { _, value in
+            // Respect the sidebar button even when the window only fits one side panel.
+            if value == .all && needsRoomForChat {
+                restoreSidebar = false
+                agentVisible = false
+            }
+        }
         .alert("Delete “\(confirmingDelete?.title ?? "")” permanently?",
                isPresented: Binding(get: { confirmingDelete != nil }, set: { if !$0 { confirmingDelete = nil } }),
                presenting: confirmingDelete) { note in
