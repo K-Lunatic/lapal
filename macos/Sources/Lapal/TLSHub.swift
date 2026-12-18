@@ -67,7 +67,13 @@ struct TLSHub: View {
             }
         }
         .task { await load() }
-        .onReceive(store.$feed) { feed = $0 }
+        .onReceive(store.$problem) { problem = $0 }
+        .onReceive(store.$feed) { value in
+            if value == nil {
+                course = ""; expanded = []; picked = []; anchor = nil; approving = []
+            }
+            feed = value
+        }
         .sheet(isPresented: Binding(get: { !approving.isEmpty }, set: { if !$0 { approving = [] } })) {
             TLSBatchApproval(files: approving, ready: approvingReady.count) { approved, refused in
                 let ready = approvingReady
@@ -466,20 +472,34 @@ struct TLSItemReference: Codable, Hashable, Transferable {
     @Published private(set) var problem: String?
     private var loading: Task<Void, Never>?
 
+    private var generation = 0
+
+    func accountChanged() async {
+        generation += 1
+        loading?.cancel()
+        loading = nil
+        feed = nil
+        problem = nil
+        await load(again: true)
+    }
+
     func load(again: Bool = false) async {
         if feed != nil, !again { return }
         if let loading { return await loading.value }
+        let request = generation
         let task = Task {
             do {
-                feed = try JSONDecoder().decode(TLSFeed.self, from: Data(await core(["turtleneck-feed"]).utf8))
+                let value = try JSONDecoder().decode(TLSFeed.self, from: Data(await core(["turtleneck-feed"]).utf8))
+                guard request == generation else { return }
+                feed = value
                 problem = nil
             } catch {
-                problem = error.localizedDescription
+                if request == generation { problem = error.localizedDescription }
             }
         }
         loading = task
         await task.value
-        loading = nil
+        if request == generation { loading = nil }
     }
 
     func items(in courseID: String) -> [TLSItem] {

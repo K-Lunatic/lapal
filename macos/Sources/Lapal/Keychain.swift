@@ -94,6 +94,15 @@ enum KeychainList {
 }
 
 struct KeychainSettingsView: View {
+    private struct Profile: Decodable, Identifiable {
+        let site: String
+        let alias: String
+        let active: Bool
+        var id: String { site + "/" + alias }
+    }
+    private struct Profiles: Decodable { let profiles: [Profile] }
+    @State private var profiles: [Profile] = []
+    @State private var switching = false
     @State private var secrets: [SavedSecret] = []
     @State private var removing: SavedSecret?
     @State private var adding = false
@@ -101,6 +110,22 @@ struct KeychainSettingsView: View {
 
     var body: some View {
         Form {
+            if !profiles.isEmpty {
+                Section("TLS 계정") {
+                    ForEach(profiles) { profile in
+                        HStack {
+                            Text(profile.alias)
+                            Spacer()
+                            if profile.active {
+                                Label("사용 중", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                            } else {
+                                Button("전환") { Task { await activate(profile) } }
+                                    .disabled(switching)
+                            }
+                        }
+                    }
+                }
+            }
             ForEach(["Turtleneck", "Lapal"], id: \.self) { owner in
                 Section(owner) {
                     let mine = secrets.filter { $0.owner == owner }
@@ -118,14 +143,14 @@ struct KeychainSettingsView: View {
             if let problem { Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
         }
         .formStyle(.grouped)
-        .task { reload() }
-        .sheet(isPresented: $adding) { AddSchoolAccount { reload() } }
+        .task { await reload() }
+        .sheet(isPresented: $adding) { AddSchoolAccount { Task { await reload(changed: true) } } }
         .confirmationDialog("Remove from Keychain?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { secret in
             Button("Remove", role: .destructive) {
                 Task {
                     guard await confirmOwner(String(localized: "remove a saved password or key")) else { return }
                     do { try await KeychainList.remove(secret); problem = nil } catch { problem = error.localizedDescription }
-                    reload()
+                    await reload(changed: secret.tlsSite != nil)
                 }
             }
         } message: { secret in
@@ -133,8 +158,31 @@ struct KeychainSettingsView: View {
         }
     }
 
-    private func reload() {
+    private func activate(_ profile: Profile) async {
+        switching = true
+        defer { switching = false }
+        guard await confirmOwner("TLS 계정 전환") else { return }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: ["alias": profile.alias, "site": profile.site])
+            _ = try await core(["turtleneck-vault", "activate-tls"], stdin: String(decoding: data, as: UTF8.self))
+            problem = nil
+            await reload(changed: true)
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func reload(changed: Bool = false) async {
         secrets = KeychainList.load()
+        if changed { profiles = [] }
+        async let update: Void = refreshFeed(changed)
+        do {
+            let raw = try await core(["turtleneck-vault", "list"], stdin: "{}")
+            profiles = try JSONDecoder().decode(Profiles.self, from: Data(raw.utf8)).profiles.filter { $0.site == "tls.kku.ac.kr" }
+        } catch { problem = error.localizedDescription }
+        await update
+    }
+
+    private func refreshFeed(_ changed: Bool) async {
+        if changed { await TLSStore.shared.accountChanged() }
     }
 
     private func row(_ secret: SavedSecret) -> some View {
@@ -177,7 +225,7 @@ private struct AddSchoolAccount: View {
                 Button("Cancel") { dismiss() }
                 Button("Save") { Task { await save() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(saving || username.isEmpty || password.isEmpty)
+                    .disabled(saving || alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || username.isEmpty || password.isEmpty)
             }
         }
         .formStyle(.grouped)

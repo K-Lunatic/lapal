@@ -562,6 +562,8 @@ pub fn check_assignments() -> Result<String> {
 /// Everything Turtleneck keeps for this term in one listing: notices, course files, lecture videos and assignments,
 /// each with its course id, from its stored records (no school request; "Check TLS" refreshes them).
 pub fn feed() -> Result<Value> {
+    let account_file = data_dir().join("tls-account.json");
+    let account = fs::read(&account_file).ok();
     let context = account_runner(&["context"])?;
     let courses: Vec<Value> = context["data"]["activeCourses"].as_array().into_iter().flatten()
         .filter_map(|c| Some(json!({"id": c["id"].as_str()?, "name": c["name"].as_str()?}))).collect();
@@ -569,6 +571,9 @@ pub fn feed() -> Result<Value> {
     let lectures = account_runner(&["lectures"])?["data"].clone();
     let files = materials()?;
     let tasks = assignments()?;
+    if fs::read(&account_file).ok() != account {
+        bail!("TLS 계정이 변경됐습니다. 새로고침해 주세요.");
+    }
     Ok(json!({"courses": courses, "notices": notices, "lectures": lectures, "files": files, "assignments": tasks}))
 }
 
@@ -853,6 +858,9 @@ fn account_runner(args: &[&str]) -> Result<Value> {
         }
     }
     let result = account_runner_uncached(args)?;
+    if signature != turtleneck_signature() {
+        return account_runner_uncached(args);
+    }
     if let Some(path) = cache {
         let folder = path.parent().unwrap();
         if fs::create_dir_all(folder).is_ok() {
@@ -880,6 +888,9 @@ fn turtleneck_signature() -> String {
             }
         }
     }
+    let journals: Vec<_> = files.iter().filter(|f| f.ends_with("university.db"))
+        .map(|f| f.with_file_name("university.db-wal")).collect();
+    files.extend(journals);
     files.sort();
     files.iter().map(|f| match fs::metadata(f) {
         Ok(m) => format!("{}:{}:{:?}", f.display(), m.len(), m.modified().ok()),
@@ -889,13 +900,9 @@ fn turtleneck_signature() -> String {
 
 fn account_runner_uncached(args: &[&str]) -> Result<Value> {
     const SITE: &str = "tls.kku.ac.kr";
-    // The account found once serves the rest of this process: each runner start costs a few seconds.
-    static ALIAS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-    if let Some(alias) = ALIAS.lock().unwrap().clone() {
-        return runner(&[&["--site", SITE, "--account-alias", alias.as_str()], args].concat());
-    }
-    let first = runner(&[&["--site", SITE], args].concat());
-    let Ok(result) = first else { return runner(args) }; // no profile yet: the original database is the one in use
+    // Resolve the active account on every cache miss. Never read another
+    // profile's database as a fallback on a runner failure.
+    let result = runner(&[&["--site", SITE], args].concat())?;
     if result.get("needsInput").is_none() {
         return Ok(result);
     }
@@ -904,7 +911,6 @@ fn account_runner_uncached(args: &[&str]) -> Result<Value> {
         .and_then(|p| p["alias"].as_str().map(str::to_string));
     match active {
         Some(alias) => {
-            *ALIAS.lock().unwrap() = Some(alias.clone());
             runner(&[&["--site", SITE, "--account-alias", alias.as_str()], args].concat())
         }
         None => bail!("Turtleneck has several school accounts and none is active; choose one in Turtleneck"),
@@ -934,7 +940,7 @@ fn data_dir() -> PathBuf {
 /// Runs Turtleneck's saved-secret commands (put-tls, forget-tls, list). The request, which may hold a
 /// password, goes only through the child's stdin; the reply carries no secret values.
 pub fn vault(command: &str, request: &str) -> Result<String> {
-    if !["put-tls", "forget-tls", "list"].contains(&command) {
+    if !["put-tls", "activate-tls", "forget-tls", "list"].contains(&command) {
         bail!("unknown vault command");
     }
     let skill = skill_dir()?;

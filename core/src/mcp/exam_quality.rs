@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub(super) const GUIDANCE: &str = "Write self-contained questions grounded in the cited material. Check the answer independently, including calculations, boundary conditions and whether exactly one option is right for a single-choice question. Vary what the student has to work out: changing option order, examples, wording or decoration does not make an equivalent question new. Use a diagram, image, table, formula or code panel only when the question actually asks the student to use that panel. A definition or rule can be tested with text alone. For a graph or tree problem specify the relevant nodes, edges, weights, direction, start node or conventions and ensure the answer follows from the displayed data. A Mermaid visual is accepted only as a real source-grounded graph/flow with its nodes and edges shown, not as a placeholder. Before assembling, compare all selected candidates for equivalent reasoning, contradictions and answers given away by other questions. If there are too few sound candidates, report the shortfall honestly.";
+pub(super) const GUIDANCE: &str = "Write self-contained questions grounded in the cited material. For selectable code blanks put 2-3 named holes in a multiline code panel with indentation and offer complete answer tuples as options. Preserve written-answer format when requested. Never refer to invisible source ordinals. Ordering answers must be a JSON permutation of zero-based block indices. Check the answer independently, including calculations, boundary conditions and whether exactly one option is right for a single-choice question. Vary what the student has to work out: changing option order, examples, wording or decoration does not make an equivalent question new. Use a diagram, image, table, formula or code panel only when the question actually asks the student to use that panel. A definition or rule can be tested with text alone. For a graph or tree problem specify the relevant nodes, edges, weights, direction, start node or conventions and ensure the answer follows from the displayed data. A Mermaid visual is accepted only as a real source-grounded graph/flow with its nodes and edges shown, not as a placeholder. Before assembling, compare all selected candidates for equivalent reasoning, contradictions and answers given away by other questions. If there are too few sound candidates, report the shortfall honestly.";
 
 pub(super) fn submitted_questions(event: &Value) -> impl Iterator<Item = &Value> {
     [&event["questions"], &event["data"]["questions"]].into_iter()
@@ -128,9 +128,19 @@ pub(super) fn review<'a>(questions: impl IntoIterator<Item = &'a Value>) -> Vec<
         let visual = question["visual"]["kind"].as_str().map(|kind| if kind == "mermaid" { "diagram" } else { kind });
         let images = question["images"].as_array().is_some_and(|images| !images.is_empty());
         let code = question["code"].as_str().is_some_and(|code| !code.trim().is_empty());
+        let panel = if visual == Some("code") { &question["visual"]["content"] } else { &question["code"] };
+        if panel.as_str().is_some_and(|text| !text.trim().contains('\n')
+            && text.matches(';').count() >= 3 && text.contains('{')) {
+            issues.push(json!({"questionId":id,"issue":"multiline_code_required"}));
+        }
+        let ordinal = ["실행 사례 ", "자료의 ", "자료에 있는 "].iter().any(|prefix|
+            stem.split_once(prefix).is_some_and(|(_, tail)| tail.trim().starts_with(|c: char| c.is_ascii_digit())));
+        if (ordinal || stem.contains("자료에 제시된")) && !images && visual.is_none() && !code {
+            issues.push(json!({"questionId":id,"issue":"missing_source_example"}));
+        }
         let referenced = referenced_material(stem);
-        if visual.is_some_and(|kind| !referenced.contains(&kind))
-            || (images && referenced.is_empty())
+        if (visual.is_some_and(|kind| !referenced.contains(&kind))
+            || (images && referenced.is_empty())) && !stem.contains("자료에 제시된")
         {
             issues.push(json!({"questionId": id, "issue": "unreferenced_visual"}));
         }
@@ -154,7 +164,7 @@ fn referenced_material(stem: &str) -> Vec<&'static str> {
         ("diagram", &["다음 그림", "아래 그림", "위 그림", "그림에서", "주어진 그래프", "다음 그래프",
             "아래 그래프", "위 그래프", "다음 트리", "아래 트리", "위 트리", "주어진 트리",
             "의 그림에서", "the diagram", "graph below", "graph shown", "tree below", "the figure", "the image"]),
-        ("table", &["다음 표", "아래 표", "위 표", "표에서", "표를 보고", "the table"]),
+        ("table", &["다음 행렬", "아래 행렬", "주어진 행렬", "행렬에서", "다음 표", "아래 표", "위 표", "표에서", "표를 보고", "the table"]),
         ("formula", &["다음 수식", "아래 수식", "위 수식", "주어진 수식", "the formula", "the equation"]),
         ("code", &["다음 코드", "아래 코드", "위 코드", "이 코드", "코드의 출력", "코드의 실행", "코드에서",
             "the code", "this code", "the snippet", "following code"]),
@@ -253,4 +263,18 @@ mod tests {
         }
         assert!(moved);
     }
+}
+
+
+#[test]
+fn rejects_orphan_examples_and_flattened_code() {
+    let items = [
+        json!({"id":"a","question":"실행 사례 95에서 Dijkstra 단계를 배열하세요."}),
+        json!({"id":"b","question":"다음 코드의 출력은?", "code":"int main(){ int a=1; print(a); return 0; }"}),
+        json!({"id":"c","question":"다음 행렬에서 거리를 구하세요.", "visual":{"kind":"table","content":"0 1\n1 0"}}),
+    ];
+    let issues = review(&items);
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0]["issue"], "missing_source_example");
+    assert_eq!(issues[1]["issue"], "multiline_code_required");
 }
